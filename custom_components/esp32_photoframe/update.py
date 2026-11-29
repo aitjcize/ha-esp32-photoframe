@@ -94,6 +94,12 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
         return self.coordinator.data.get("ota", {}).get("latest_version") or None
 
     @property
+    def auto_update(self) -> bool:
+        """Return whether the frame installs new firmware on its own."""
+        config = (self.coordinator.data or {}).get("config") or {}
+        return bool(config.get("auto_update", False))
+
+    @property
     def release_url(self) -> str | None:
         """Return the latest firmware release page URL."""
         if not self.latest_version:

@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -49,6 +50,17 @@ async def async_setup_entry(
         "switch",
         "sleep_schedule_enabled",
         [lambda: PhotoFrameSleepScheduleSwitch(coordinator, entry)],
+    )
+
+    # Firmware that can install its own updates reports auto_update; older
+    # firmware does not, and gets no switch it cannot act on.
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "switch",
+        "auto_update",
+        [lambda: PhotoFrameAutoUpdateSwitch(coordinator, entry)],
     )
 
 
@@ -110,6 +122,40 @@ class PhotoFrameDeepSleepSwitch(PendingConfigEntityMixin, CoordinatorEntity, Swi
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable deep sleep."""
         await self.coordinator.async_set_config({"deep_sleep_enabled": False})
+
+
+class PhotoFrameAutoUpdateSwitch(PendingConfigEntityMixin, CoordinatorEntity, SwitchEntity):
+    """Let the frame install new firmware releases on its own.
+
+    When on, the frame installs a published release that its once-a-day update
+    check finds. Only registered while the frame's config reports auto_update.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _config_key = "auto_update"
+    _default_icon = "mdi:update"
+
+    def __init__(self, coordinator: PhotoFrameCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_auto_update"
+        self._attr_name = "Auto update firmware"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool:
+        """Return true if the frame installs firmware updates on its own."""
+        config = self.coordinator.data.get("config", {})
+        return bool(config.get("auto_update", False))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn on automatic firmware updates."""
+        await self.coordinator.async_set_config({"auto_update": True})
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn off automatic firmware updates."""
+        await self.coordinator.async_set_config({"auto_update": False})
 
 
 class PhotoFrameUseHAImagesSwitch(CoordinatorEntity, SwitchEntity):

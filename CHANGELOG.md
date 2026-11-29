@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Auto update firmware.** Frames whose firmware can install its own
+  updates get an **Auto update firmware** switch. When on, the frame
+  installs a newly published firmware release when its once-a-day update
+  check finds one. Like the other settings, a change made while the frame
+  sleeps is sent at its next wake. The **Firmware** update entity shows the
+  frame as updating itself automatically while the switch is on. Frames on
+  older firmware do not report the setting and get no switch.
+
 ## v2.13.0
 
 ### Fixed
