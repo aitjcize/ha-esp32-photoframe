@@ -60,3 +60,32 @@ async def test_device_id_switch_refuses_another_frames_id(hass):
     assert not coordinator._can_take_device_id("AABBCCDDEEFF0")
     assert coordinator._can_take_device_id("0a0b0c0d0e0f")  # a swapped frame
     await coordinator.async_shutdown()
+
+
+def test_image_url_state_hides_the_token():
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.esp32_photoframe.text import mask_image_token, unmask_image_token
+
+    url = "http://ha.local:8123/api/esp32_photoframe/image/s3cr3t-T0ken_x"
+    masked = mask_image_token(url)
+    assert "s3cr3t" not in masked
+    assert masked.startswith("http://ha.local:8123/api/esp32_photoframe/image/<hidden:")
+    # Changes with the token, so a new URL still shows as a change
+    assert mask_image_token(url.replace("x", "y")) != masked
+    # Other URLs are shown as they are
+    assert mask_image_token("http://server:9607/image") == "http://server:9607/image"
+
+    # Saving the shown value back, or editing around the hidden token, keeps it
+    assert unmask_image_token(masked, url) == url
+    moved = masked.replace("ha.local:8123", "10.0.0.2:8123")
+    assert unmask_image_token(moved, url) == url.replace("ha.local:8123", "10.0.0.2:8123")
+    # A new URL is taken as typed
+    assert unmask_image_token("http://server/image", url) == "http://server/image"
+    # A hidden token that isn't the current one can't be restored
+    try:
+        unmask_image_token(masked, "http://ha.local:8123/api/esp32_photoframe/image/other")
+    except ServiceValidationError:
+        pass
+    else:
+        raise AssertionError("expected ServiceValidationError")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -12,7 +13,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, IMAGE_ENDPOINT_PATH
 from .coordinator import PendingConfigEntityMixin, PhotoFrameCoordinator
 from .dynamic_entities import async_setup_firmware_gated_entities
 from .timezones import (
@@ -156,6 +157,41 @@ class PhotoFrameRotationScheduleText(PendingConfigEntityMixin, CoordinatorEntity
         await self.coordinator.async_set_config({"rotate_cron": rules})
 
 
+# The token in a Use HA images URL, and how it is shown instead: entity states
+# go to the recorder and to every Home Assistant user, and the token is what
+# lets anyone fetch the frame's image. The hash still changes with the token.
+_IMAGE_TOKEN_RE = re.compile(re.escape(IMAGE_ENDPOINT_PATH) + r"/([A-Za-z0-9_-]+)")
+_HIDDEN_TOKEN_RE = re.compile(re.escape(IMAGE_ENDPOINT_PATH) + r"/<hidden:([0-9a-f]{8})>")
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:8]
+
+
+def mask_image_token(url: str) -> str:
+    """The URL with a Use HA images token replaced by a short hash of it."""
+    return _IMAGE_TOKEN_RE.sub(
+        lambda m: f"{IMAGE_ENDPOINT_PATH}/<hidden:{_token_hash(m.group(1))}>", url
+    )
+
+
+def unmask_image_token(value: str, current_url: str) -> str:
+    """A value edited from mask_image_token's output, with the token back.
+
+    The hidden part must name the token in current_url; anything else can't
+    be restored and has to be entered in full.
+    """
+    hidden = _HIDDEN_TOKEN_RE.search(value)
+    if hidden is None:
+        return value
+    current = _IMAGE_TOKEN_RE.search(current_url or "")
+    if current is None or _token_hash(current.group(1)) != hidden.group(1):
+        raise ServiceValidationError(
+            "The image URL's token is hidden; enter the full URL to change it"
+        )
+    return value[: hidden.start()] + current.group(0) + value[hidden.end() :]
+
+
 class PhotoFrameImageUrlText(PendingConfigEntityMixin, CoordinatorEntity, TextEntity):
     """Image URL text entity for PhotoFrame."""
 
@@ -173,12 +209,18 @@ class PhotoFrameImageUrlText(PendingConfigEntityMixin, CoordinatorEntity, TextEn
 
     @property
     def native_value(self) -> str | None:
-        """Return the current image URL."""
-        config = self.coordinator.data.get("config", {})
-        return config.get("image_url", "")
+        """Return the current image URL, its HA image token hidden."""
+        return mask_image_token(self._current_url())
+
+    def _current_url(self) -> str:
+        return self.coordinator.data.get("config", {}).get("image_url", "") or ""
 
     async def async_set_value(self, value: str) -> None:
-        """Set the image URL."""
+        """Set the image URL; a hidden token stands for the current one."""
+        current = self._current_url()
+        value = unmask_image_token(value, current)
+        if value == current:
+            return
         await self.coordinator.async_set_config({"image_url": value})
 
 

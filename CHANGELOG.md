@@ -35,6 +35,12 @@
   every 10 minutes. The frame's server token, custom header value and AI
   keys are no longer kept in the integration's saved copy of the frame
   config. A frame entry no longer takes over another frame's device ID.
+- **The Image URL entity hides the image token.** With **Use HA images**
+  on, its state was the full image URL, token included, and entity states
+  are kept in history and shown to every Home Assistant user. The token now
+  shows as `<hidden:…>`, a short hash that still changes when the token
+  does. Saving the shown value back, or editing around it, keeps the token.
+  Older history still has the full URL.
 
 ## v2.13.0
 
