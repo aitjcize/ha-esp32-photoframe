@@ -7,6 +7,7 @@ import base64
 import ipaddress
 import logging
 import os
+import re
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,6 +35,12 @@ from .const import (
 from .utils import normalize_firmware_version
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# Frame config keys never written to the config entry (see _save_cached_config)
+_UNCACHED_CONFIG_KEYS = frozenset(
+    {"access_token", "http_header_value", "openai_api_key", "google_api_key"}
+)
 
 
 def cached_image_path(hass: HomeAssistant, entry_id: str) -> str:
@@ -435,7 +442,11 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             # the device reports (fixes a missing/incorrect id from initial
             # setup). Sourced from system-info, the canonical identity endpoint.
             remote_device_id = (self.system_info or {}).get("device_id")
-            if remote_device_id and remote_device_id != self.entry.data.get("device_id"):
+            if (
+                remote_device_id
+                and remote_device_id != self.entry.data.get("device_id")
+                and self._can_take_device_id(remote_device_id)
+            ):
                 _LOGGER.info(
                     "Updating ConfigEntry device_id from '%s' to '%s'",
                     self.entry.data.get("device_id"),
@@ -791,6 +802,30 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         }
         self.hass.config_entries.async_update_entry(self.entry, data=new_data)
 
+    def _can_take_device_id(self, device_id: str) -> bool:
+        """Whether this entry may switch to the device_id its host reports.
+
+        Notifications are routed by device_id, so an entry taking another
+        frame's id (whatever answers at this host could report one) would
+        receive that frame's notifications and queued install. A frame swapped
+        at the same address still gets its own id.
+        """
+        if not isinstance(device_id, str) or not re.fullmatch(r"[0-9a-f]{12}", device_id):
+            _LOGGER.warning(
+                "Frame at %s reports an invalid device_id; keeping the old one", self.host
+            )
+            return False
+        for other in self.hass.config_entries.async_entries(DOMAIN):
+            if other.entry_id != self.entry.entry_id and other.data.get("device_id") == device_id:
+                _LOGGER.warning(
+                    "Frame at %s reports device_id %s, which %s already has; keeping the old one",
+                    self.host,
+                    device_id,
+                    other.title,
+                )
+                return False
+        return True
+
     def _save_cached_config(self) -> None:
         """Persist the last known device config to the config entry.
 
@@ -798,9 +833,12 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         right after an HA restart instead of waiting for the deep-sleeping
         device to check in. No-op when nothing changed to avoid needless writes.
         """
-        if self.entry.data.get("cached_config") == self._last_config_data:
+        # Secrets the frame reports and the integration never uses stay out
+        # of the config entry, and so out of .storage and every backup
+        cached = {k: v for k, v in self._last_config_data.items() if k not in _UNCACHED_CONFIG_KEYS}
+        if self.entry.data.get("cached_config") == cached:
             return
-        new_data = {**self.entry.data, "cached_config": dict(self._last_config_data)}
+        new_data = {**self.entry.data, "cached_config": cached}
         self.hass.config_entries.async_update_entry(self.entry, data=new_data)
 
     def _save_cached_ota(self) -> None:

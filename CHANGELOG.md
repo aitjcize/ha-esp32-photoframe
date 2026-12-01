@@ -28,6 +28,13 @@
   from (or its configured IP); from anywhere else it just makes Home
   Assistant check the frame. After upgrading, a frame's first wake only
   triggers that check, which learns its address.
+- **Hardening.** The image endpoint now serves only image types (an image
+  source answering with a web page was served as one, from Home Assistant's
+  address). Requests anyone can send no longer write warnings or errors to
+  the log, and a notification from the wrong address warns at most once
+  every 10 minutes. The frame's server token, custom header value and AI
+  keys are no longer kept in the integration's saved copy of the frame
+  config. A frame entry no longer takes over another frame's device ID.
 
 ## v2.13.0
 
