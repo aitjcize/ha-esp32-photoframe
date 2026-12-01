@@ -40,7 +40,9 @@ DEVICE_ID = "frame-device"
 def entry(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_HOST: FRAME, "device_id": DEVICE_ID},
+        # The test client posts notifications from 127.0.0.1: the address
+        # the frame answered from, as far as the integration knows
+        data={CONF_HOST: FRAME, "device_id": DEVICE_ID, "frame_address": "127.0.0.1"},
         entry_id="frame1",
     )
     entry.add_to_hass(hass)

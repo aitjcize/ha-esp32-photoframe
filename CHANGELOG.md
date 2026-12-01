@@ -17,6 +17,18 @@
   firmware with the same support as Auto update firmware; frames on older
   firmware still have to be woken up first.
 
+### Security
+
+- **A frame's notifications are only believed from the frame.** The
+  endpoint a frame calls when it wakes or goes to sleep can't require a
+  login, and it names the frame by its MAC address, which anyone on the
+  network can learn. Anyone could post as the frame to take an install
+  queued for it (so the frame never got it) or show it as asleep. Now a
+  notification counts only from the address the frame last answered a poll
+  from (or its configured IP); from anywhere else it just makes Home
+  Assistant check the frame. After upgrading, a frame's first wake only
+  triggers that check, which learns its address.
+
 ## v2.13.0
 
 ### Fixed

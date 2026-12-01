@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import logging
 import os
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -129,6 +131,41 @@ def _authed_session(session, password: str, base_url: str):
     return _AuthedSession(session, frame_authorization(password), base_url)
 
 
+def normalize_address(address: str | None) -> str | None:
+    """An IP address in canonical form, or None if it isn't one.
+
+    An IPv4 client of a dual-stack socket shows up as ::ffff:a.b.c.d, and a
+    link-local IPv6 one may carry a %scope; both compare as the bare address.
+    """
+    if not address:
+        return None
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+def link_local_mac(address: str | None) -> str | None:
+    """The MAC an IPv6 link-local address was built from (EUI-64), if any.
+
+    The frame's own link-local address is derived from its MAC, the same
+    12 hex digits it reports as device_id; returned in that form.
+    """
+    try:
+        ip = ipaddress.ip_address((address or "").split("%", 1)[0])
+    except ValueError:
+        return None
+    if ip.version != 6 or not ip.is_link_local:
+        return None
+    iid = ip.packed[8:]
+    if iid[3:5] != b"\xff\xfe":
+        return None
+    return bytes([iid[0] ^ 0x02, *iid[1:3], *iid[5:8]]).hex()
+
+
 def _entry_password(entry: ConfigEntry) -> str:
     """The frame password: the options flow value wins over the setup value."""
     return entry.options.get(CONF_PASSWORD, entry.data.get(CONF_PASSWORD, "")) or ""
@@ -178,6 +215,13 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
         # Track device online/offline state (set by explicit notifications)
         self._device_online: bool = True
+
+        # The address the frame last answered a poll from. A notification is
+        # only believed from it (or from the configured host when that is an
+        # IP): the endpoint has no auth, and the device_id it names is the
+        # frame's MAC, which anyone on the network can learn. Kept in the
+        # entry so a restart doesn't forget it while the frame sleeps.
+        self._frame_address: str | None = normalize_address(entry.data.get("frame_address"))
 
         # Track last update time for availability
         self._last_update_time: datetime | None = None
@@ -446,6 +490,48 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 "processing_settings": self._last_processing_settings,
             }
 
+    def _record_frame_address(self, response: aiohttp.ClientResponse) -> None:
+        """Remember the address the frame answered from (see is_frame_address).
+
+        Read before the body: once it is read the connection goes back to the
+        pool and the response no longer has one.
+        """
+        connection = getattr(response, "connection", None)
+        transport = connection.transport if connection else None
+        peer = transport.get_extra_info("peername") if transport else None
+        address = normalize_address(peer[0] if peer else None)
+        if not address or address == self._frame_address:
+            return
+        _LOGGER.debug("Frame %s answers from %s", self.host, address)
+        self._frame_address = address
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, "frame_address": address}
+        )
+
+    @property
+    def frame_address(self) -> str | None:
+        """The address the frame last answered a poll from, if known."""
+        return self._frame_address
+
+    def is_frame_address(self, address: str | None) -> bool:
+        """Whether a request from ``address`` can be the frame's own.
+
+        True for the address the frame last answered a poll from, for the
+        configured host when that is an IP, and for the IPv6 link-local
+        address built from the frame's MAC (it may reach Home Assistant over
+        IPv6 while being polled over IPv4). A frame that moved to a new
+        address is believed again once a poll has reached it there.
+        """
+        address = normalize_address(address)
+        if not address:
+            return False
+        if address == self._frame_address:
+            return True
+        if address == normalize_address(urlsplit(self.host).hostname):
+            return True
+        device_id = (self.entry.data.get("device_id") or "").replace(":", "").lower()
+        return bool(device_id) and link_local_mac(address) == device_id
+
     async def _fetch_config(self) -> dict[str, Any]:
         """Fetch config from photoframe."""
         try:
@@ -457,6 +543,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             ) as response:
                 if response.status != 200:
                     raise UpdateFailed(f"HTTP {response.status}")
+                self._record_frame_address(response)
                 return await response.json()
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
             raise UpdateFailed(f"Failed to fetch config: {err}")
@@ -473,6 +560,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 if response.status != 200:
                     _LOGGER.debug("Battery endpoint returned HTTP %s", response.status)
                     return {}
+                self._record_frame_address(response)
                 return await response.json()
         except aiohttp.ClientError as err:
             _LOGGER.debug("Failed to fetch battery data: %s", err)

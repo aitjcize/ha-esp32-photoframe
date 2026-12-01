@@ -276,6 +276,22 @@ class PhotoFrameNotifyView(HomeAssistantView):
             if not coordinator:
                 return web.Response(status=404, text="Device not found")
 
+            # Anyone on the network can post this with the frame's MAC. From
+            # another address it can't mark the frame asleep or take a queued
+            # install; it only prompts a poll, which asks the frame itself.
+            if not coordinator.is_frame_address(request.remote):
+                # Until a poll has reached the frame (the first wake after an
+                # upgrade) its address isn't known, which is no cause for alarm
+                log = _LOGGER.warning if coordinator.frame_address else _LOGGER.info
+                log(
+                    "Notification for %s came from %s, not the frame's address; "
+                    "checking the frame instead",
+                    device_name,
+                    request.remote,
+                )
+                self.hass.async_create_task(coordinator.async_request_refresh())
+                return web.json_response({"rotate": should_rotate(self.hass, coordinator.entry)})
+
             online = state not in ("offline", "update")
             if state == "offline":
                 # Mark device as offline
