@@ -223,12 +223,20 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         # Track device online/offline state (set by explicit notifications)
         self._device_online: bool = True
 
-        # The address the frame last answered a poll from. A notification is
-        # only believed from it (or from the configured host when that is an
-        # IP): the endpoint has no auth, and the device_id it names is the
-        # frame's MAC, which anyone on the network can learn. Kept in the
-        # entry so a restart doesn't forget it while the frame sleeps.
-        self._frame_address: str | None = normalize_address(entry.data.get("frame_address"))
+        # The frame's addresses, one per IP family: the IPv4 address it
+        # reports in system-info and the address an image poll reached it at.
+        # A notification is only believed from one of them (or from the
+        # configured host when that is an IP): the endpoint has no auth, and
+        # the device_id it names is the frame's MAC, which anyone on the
+        # network can learn. Kept in the entry so a restart doesn't forget
+        # them while the frame sleeps.
+        stored = dict(entry.data.get("frame_addresses") or {})
+        # ("4" and "6" are how a development build stored them)
+        legacy = [stored.get("4"), stored.get("6")]
+        self._reported_addresses: set[str] = {
+            a for a in map(normalize_address, [*(stored.get("reported") or []), *legacy]) if a
+        }
+        self._polled_address: str | None = normalize_address(stored.get("polled"))
 
         # Track last update time for availability
         self._last_update_time: datetime | None = None
@@ -430,12 +438,14 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 _LOGGER.debug("Using cached OTA data")
                 ota_data = self._last_ota_data
 
-            # Try to fetch system info if not already fetched
-            if not self.system_info:
+            # System info: once, and again whenever the frame answers a poll,
+            # since its reported address can change with a new DHCP lease
+            if not self.system_info or config_data:
                 _LOGGER.debug("Fetching system info from %s", self.host)
                 system_info = await self._fetch_system_info()
                 if system_info:
                     self.system_info = system_info
+                    self._remember_reported_addresses(system_info)
                     self._apply_board_identity(system_info)
 
             # Self-healing: keep the ConfigEntry's device_id in sync with the id
@@ -501,28 +511,56 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 "processing_settings": self._last_processing_settings,
             }
 
-    def _record_frame_address(self, response: aiohttp.ClientResponse) -> None:
-        """Remember the address the frame answered from (see is_frame_address).
+    def _save_frame_addresses(self) -> None:
+        stored = {"reported": sorted(self._reported_addresses), "polled": self._polled_address}
+        if self.entry.data.get("frame_addresses") == stored:
+            return
+        _LOGGER.debug("Frame %s is at %s", self.host, stored)
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, "frame_addresses": stored}
+        )
 
-        Read before the body: once it is read the connection goes back to the
-        pool and the response no longer has one.
+    def _remember_reported_addresses(self, system_info: dict[str, Any]) -> None:
+        """Take the addresses the frame reports (system-info "ip" and "ip6").
+
+        Replaced as a whole on every report, so an address the frame no
+        longer has stops being believed. Firmware that reports none leaves
+        the set as it was.
+        """
+        ip6 = system_info.get("ip6")
+        candidates = [system_info.get("ip"), *(ip6 if isinstance(ip6, list) else [])]
+        reported = {a for a in map(normalize_address, candidates) if a}
+        if reported:
+            self._reported_addresses = reported
+            # An address polled earlier that the frame no longer has (a new
+            # DHCP lease) stops being believed with the rest
+            if self._polled_address not in reported:
+                self._polled_address = None
+            self._save_frame_addresses()
+
+    def _remember_frame_address(self, address: str | None) -> None:
+        """Take the address a poll reached the frame at."""
+        address = normalize_address(address)
+        if address and address != self._polled_address:
+            self._polled_address = address
+            self._save_frame_addresses()
+
+    def _record_frame_address(self, response: aiohttp.ClientResponse) -> None:
+        """Remember the address a response came from, if aiohttp still knows it.
+
+        Only a response whose body hasn't arrived yet still holds its
+        connection: aiohttp releases a small one as soon as it is buffered,
+        before the caller sees it. The image response is large enough.
         """
         connection = getattr(response, "connection", None)
         transport = connection.transport if connection else None
         peer = transport.get_extra_info("peername") if transport else None
-        address = normalize_address(peer[0] if peer else None)
-        if not address or address == self._frame_address:
-            return
-        _LOGGER.debug("Frame %s answers from %s", self.host, address)
-        self._frame_address = address
-        self.hass.config_entries.async_update_entry(
-            self.entry, data={**self.entry.data, "frame_address": address}
-        )
+        self._remember_frame_address(peer[0] if peer else None)
 
     @property
     def frame_address(self) -> str | None:
-        """The address the frame last answered a poll from, if known."""
-        return self._frame_address
+        """An address of the frame's, if one is known."""
+        return self._polled_address or next(iter(sorted(self._reported_addresses)), None)
 
     def is_frame_address(self, address: str | None) -> bool:
         """Whether a request from ``address`` can be the frame's own.
@@ -536,7 +574,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         address = normalize_address(address)
         if not address:
             return False
-        if address == self._frame_address:
+        if address == self._polled_address or address in self._reported_addresses:
             return True
         if address == normalize_address(urlsplit(self.host).hostname):
             return True
@@ -763,6 +801,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
                 if response.status == 200:
+                    self._record_frame_address(response)
                     image = await response.read()
                     if image != self._cached_image:
                         self._cached_image = image

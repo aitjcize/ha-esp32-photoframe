@@ -42,7 +42,11 @@ def entry(hass):
         domain=DOMAIN,
         # The test client posts notifications from 127.0.0.1: the address
         # the frame answered from, as far as the integration knows
-        data={CONF_HOST: FRAME, "device_id": DEVICE_ID, "frame_address": "127.0.0.1"},
+        data={
+            CONF_HOST: FRAME,
+            "device_id": DEVICE_ID,
+            "frame_addresses": {"reported": ["127.0.0.1"]},
+        },
         entry_id="frame1",
     )
     entry.add_to_hass(hass)

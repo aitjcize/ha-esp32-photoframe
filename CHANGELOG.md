@@ -24,10 +24,11 @@
   login, and it names the frame by its MAC address, which anyone on the
   network can learn. Anyone could post as the frame to take an install
   queued for it (so the frame never got it) or show it as asleep. Now a
-  notification counts only from the address the frame last answered a poll
-  from (or its configured IP); from anywhere else it just makes Home
-  Assistant check the frame. After upgrading, a frame's first wake only
-  triggers that check, which learns its address.
+  notification counts only from one of the frame's own addresses: those it
+  reports (firmware v2.21.0 and later report IPv4 and IPv6), the one Home
+  Assistant last reached it at, or its configured IP. From anywhere else it
+  just makes Home Assistant check the frame. After upgrading, a frame's
+  first wake only triggers that check, which learns its addresses.
 - **Hardening.** The image endpoint now serves only image types (an image
   source answering with a web page was served as one, from Home Assistant's
   address). Requests anyone can send no longer write warnings or errors to

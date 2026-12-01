@@ -28,7 +28,7 @@ CLIENT = "127.0.0.1"  # where the test client's requests come from
 def _setup(hass, host, frame_address=None):
     data = {CONF_HOST: host, "device_id": DEVICE_ID}
     if frame_address:
-        data["frame_address"] = frame_address
+        data["frame_addresses"] = {"reported": [frame_address]}
     entry = MockConfigEntry(domain=DOMAIN, data=data, entry_id="frame1")
     entry.add_to_hass(hass)
     coordinator = PhotoFrameCoordinator(hass, entry)
@@ -106,7 +106,7 @@ async def test_a_poll_learns_and_keeps_the_frame_address(hass):
 
     coordinator._record_frame_address(_response(("192.168.1.77", 80)))
     assert coordinator.is_frame_address("192.168.1.77")
-    assert entry.data["frame_address"] == "192.168.1.77"  # survives a restart
+    assert entry.data["frame_addresses"]["polled"] == "192.168.1.77"  # survives a restart
 
     # A new DHCP lease: the next poll moves it, and the old address is no
     # longer believed
@@ -114,11 +114,36 @@ async def test_a_poll_learns_and_keeps_the_frame_address(hass):
     assert coordinator.is_frame_address("192.168.1.78")
     assert not coordinator.is_frame_address("192.168.1.77")
 
-    # A response without a connection (already released) changes nothing
+    # A response without a connection (aiohttp released it) changes nothing
     response = MagicMock()
     response.connection = None
     coordinator._record_frame_address(response)
-    assert entry.data["frame_address"] == "192.168.1.78"
+    assert entry.data["frame_addresses"]["polled"] == "192.168.1.78"
+
+
+async def test_the_addresses_the_frame_reports_are_believed(hass):
+    # Polled over IPv4, while the frame may notify over IPv4 or any of its
+    # IPv6 addresses (link-local, ULA, global): all come from system-info
+    entry, coordinator = _setup(hass, "http://frame.local")
+    coordinator._record_frame_address(_response(("192.168.1.77", 80)))
+    coordinator._remember_reported_addresses(
+        {
+            "ip": "192.168.1.77",
+            "ip6": ["fe80:0000:0000:0000:9270:69ff:fe11:5790", "fdb6:1af3:9acd:d71c::5"],
+        }
+    )
+    assert coordinator.is_frame_address("fdb6:1af3:9acd:d71c::5")
+    assert coordinator.is_frame_address("fe80::9270:69ff:fe11:5790")
+    # A new report replaces the old one: a dropped address is no longer believed
+    coordinator._remember_reported_addresses({"ip": "192.168.1.80", "ip6": ["not an address"]})
+    assert coordinator.is_frame_address("192.168.1.80")
+    assert not coordinator.is_frame_address("fdb6:1af3:9acd:d71c::5")
+    assert entry.data["frame_addresses"]["reported"] == ["192.168.1.80"]
+    # The address polled before the frame moved isn't believed either
+    assert not coordinator.is_frame_address("192.168.1.77")
+    # Firmware that reports nothing leaves them as they were
+    coordinator._remember_reported_addresses({})
+    assert coordinator.is_frame_address("192.168.1.80")
 
 
 def test_addresses_compare_in_canonical_form():
