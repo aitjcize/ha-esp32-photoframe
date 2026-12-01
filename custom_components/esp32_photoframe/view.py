@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import time
 from ipaddress import ip_address
 
 from aiohttp import web
@@ -18,6 +19,38 @@ from .const import CONF_IMAGE_LOCAL_ONLY, CONF_IMAGE_TOKEN, DOMAIN, IMAGE_ENDPOI
 from .coordinator import PhotoFrameCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+# The image types the image view passes on. Anything else (HTML, SVG) would
+# be served from Home Assistant's origin to whoever holds the token.
+_IMAGE_TYPES = {"image/jpeg", "image/png", "image/bmp", "image/gif", "image/webp"}
+
+# Notifications from the wrong address are worth a warning, but anyone on the
+# network can send them: at most one per frame in this many seconds
+_WRONG_ADDRESS_LOG_INTERVAL = 600
+_wrong_address_logged: dict[str, float] = {}
+
+
+def _image_response(body: bytes, content_type: str | None) -> web.Response:
+    """An image response, typed only as an image and never sniffed."""
+    content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if content_type not in _IMAGE_TYPES:
+        content_type = "application/octet-stream"
+    return web.Response(
+        body=body,
+        content_type=content_type,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _clip(value: object, limit: int = 64) -> str:
+    """A value from a request, safe to log: one line, bounded."""
+    text = str(value).replace("\n", " ").replace("\r", " ")
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def should_rotate(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -132,7 +165,8 @@ class PhotoFrameImageView(HomeAssistantView):
 
         entry = find_entry_by_image_token(self.hass, token)
         if entry is None:
-            _LOGGER.warning("Image request from %s with an unknown token", request.remote)
+            # Info, not a warning: anyone can send these
+            _LOGGER.info("Image request from %s with an unknown token", request.remote)
             return not_found
 
         options = entry.options or {}
@@ -170,18 +204,10 @@ class PhotoFrameImageView(HomeAssistantView):
 
             try:
                 image = await async_get_image(self.hass, media_entity_id)
-                return web.Response(
-                    body=image.content,
-                    content_type=image.content_type,
-                    headers={
-                        "Cache-Control": "no-cache, no-store, must-revalidate",
-                        "Pragma": "no-cache",
-                        "Expires": "0",
-                    },
-                )
+                return _image_response(image.content, image.content_type)
             except Exception as err:
                 _LOGGER.error("Error getting image from camera %s: %s", media_entity_id, err)
-                return web.Response(status=500, text=f"Error getting image: {err}")
+                return web.Response(status=500, text="Error getting image")
 
         elif state.domain == "image":
             # Get image entity's image
@@ -213,20 +239,12 @@ class PhotoFrameImageView(HomeAssistantView):
                         return web.Response(status=response.status, text="Failed to fetch image")
 
                     image_data = await response.read()
-                    content_type = response.headers.get("Content-Type", "image/jpeg")
-
-                    return web.Response(
-                        body=image_data,
-                        content_type=content_type,
-                        headers={
-                            "Cache-Control": "no-cache, no-store, must-revalidate",
-                            "Pragma": "no-cache",
-                            "Expires": "0",
-                        },
+                    return _image_response(
+                        image_data, response.headers.get("Content-Type", "image/jpeg")
                     )
             except Exception as err:
                 _LOGGER.error("Error getting image from entity %s: %s", media_entity_id, err)
-                return web.Response(status=500, text=f"Error getting image: {err}")
+                return web.Response(status=500, text="Error getting image")
 
         else:
             _LOGGER.error("Entity %s is not a camera or image entity", media_entity_id)
@@ -254,21 +272,23 @@ class PhotoFrameNotifyView(HomeAssistantView):
             try:
                 data = await request.json()
                 device_id = data.get("device_id")
-                device_name = data.get("device_name", "Unknown")
+                device_name = _clip(data.get("device_name", "Unknown"))
                 state = data.get("state", "online")
             except Exception as err:
-                _LOGGER.error("Failed to parse JSON notification: %s", err)
+                # Debug only, like everything a request without a frame's
+                # device_id causes: this endpoint needs no auth
+                _LOGGER.debug("Failed to parse JSON notification: %s", err)
                 return web.Response(status=400, text="Invalid JSON payload")
 
-            if not device_id:
-                _LOGGER.error("Missing device_id in notification")
+            if not device_id or not isinstance(device_id, str):
+                _LOGGER.debug("Missing device_id in notification")
                 return web.Response(status=400, text="Missing device_id")
 
             _LOGGER.info(
                 "Received %s notification from device '%s' (ID: %s)",
-                state,
+                _clip(state),
                 device_name,
-                device_id,
+                _clip(device_id),
             )
 
             # Find the coordinator that matches this device ID
@@ -282,7 +302,14 @@ class PhotoFrameNotifyView(HomeAssistantView):
             if not coordinator.is_frame_address(request.remote):
                 # Until a poll has reached the frame (the first wake after an
                 # upgrade) its address isn't known, which is no cause for alarm
-                log = _LOGGER.warning if coordinator.frame_address else _LOGGER.info
+                now = time.monotonic()
+                entry_id = coordinator.entry.entry_id
+                recent = now - _wrong_address_logged.get(entry_id, -_WRONG_ADDRESS_LOG_INTERVAL)
+                if coordinator.frame_address and recent >= _WRONG_ADDRESS_LOG_INTERVAL:
+                    _wrong_address_logged[entry_id] = now
+                    log = _LOGGER.warning
+                else:
+                    log = _LOGGER.info
                 log(
                     "Notification for %s came from %s, not the frame's address; "
                     "checking the frame instead",
@@ -329,8 +356,8 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 reply["install_update"] = True
             return web.json_response(reply)
         except Exception as err:
-            _LOGGER.error("Error processing notification: %s", err)
-            return web.Response(status=400, text=f"Error: {err}")
+            _LOGGER.debug("Error processing notification: %s", err)
+            return web.Response(status=400, text="Invalid notification")
 
 
 async def async_setup_image_view(hass: HomeAssistant) -> None:
