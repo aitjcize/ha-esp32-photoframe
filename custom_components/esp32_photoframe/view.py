@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
 import time
 from ipaddress import ip_address
 
@@ -27,6 +28,8 @@ _IMAGE_TYPES = {"image/jpeg", "image/png", "image/bmp", "image/gif", "image/webp
 # Notifications from the wrong address are worth a warning, but anyone on the
 # network can send them: at most one per frame in this many seconds
 _WRONG_ADDRESS_LOG_INTERVAL = 600
+
+_DEVICE_ID_RE = re.compile(r"[0-9a-fA-F]{12}")
 _wrong_address_logged: dict[str, float] = {}
 
 
@@ -101,9 +104,10 @@ def find_coordinator_by_device_id(
         for coord in hass.data.get(DOMAIN, {}).values()
         if hasattr(coord, "entry")
     ]
-    _LOGGER.warning(
+    # Info: the notify endpoint needs no auth, so anyone can name any id
+    _LOGGER.info(
         "No coordinator found for device ID '%s' (available: %s)",
-        device_id,
+        _clip(device_id),
         available_ids,
     )
     return None
@@ -280,8 +284,9 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 _LOGGER.debug("Failed to parse JSON notification: %s", err)
                 return web.Response(status=400, text="Invalid JSON payload")
 
-            if not device_id or not isinstance(device_id, str):
-                _LOGGER.debug("Missing device_id in notification")
+            # A frame's device_id is its MAC: 12 hex digits
+            if not isinstance(device_id, str) or not _DEVICE_ID_RE.fullmatch(device_id):
+                _LOGGER.debug("Missing or malformed device_id in notification")
                 return web.Response(status=400, text="Missing device_id")
 
             _LOGGER.info(

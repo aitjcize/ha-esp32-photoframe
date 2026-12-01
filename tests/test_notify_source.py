@@ -56,6 +56,17 @@ async def notify(hass, hass_client_no_auth):
     return post
 
 
+async def test_malformed_device_ids_are_refused(hass, hass_client_no_auth):
+    assert await async_setup_component(hass, "http", {})
+    hass.http.register_view(PhotoFrameNotifyView(hass))
+    client = await hass_client_no_auth()
+    for device_id in ["x" * 100000, "aa:bb\nfake log line", 12, None]:
+        response = await client.post(
+            "/api/esp32_photoframe/notify", json={"device_id": device_id, "state": "online"}
+        )
+        assert response.status == 400
+
+
 async def test_another_address_only_prompts_a_poll(hass, notify):
     _, coordinator = _setup(hass, "http://192.168.1.50", frame_address="192.168.1.50")
     with patch.object(coordinator, "async_request_refresh") as refresh, patch.object(

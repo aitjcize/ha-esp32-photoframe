@@ -33,7 +33,7 @@ from custom_components.esp32_photoframe.update import PhotoFrameFirmwareUpdate
 from custom_components.esp32_photoframe.view import PhotoFrameNotifyView
 
 FRAME = "http://192.168.1.50"
-DEVICE_ID = "frame-device"
+DEVICE_ID = "aabbccddeeff"
 
 
 @pytest.fixture
