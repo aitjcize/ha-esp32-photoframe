@@ -14,7 +14,7 @@ from homeassistant.components.update import (
     UpdateEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -33,6 +33,10 @@ _OTA_POLL_ATTEMPTS = 120
 _GITHUB_RELEASE_API = "https://api.github.com/repos/aitjcize/esp32-photoframe/releases/tags/{tag}"
 _GITHUB_RELEASE_URL = "https://github.com/aitjcize/esp32-photoframe/releases/tag/{tag}"
 _GITHUB_HEADERS = {"Accept": "application/vnd.github+json"}
+
+
+class _FrameUnreachable(HomeAssistantError):
+    """The frame did not answer: asleep, or off the network."""
 
 
 async def async_setup_entry(
@@ -75,6 +79,10 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
         self._attr_unique_id = f"{entry.entry_id}_firmware_update"
         self._attr_device_info = coordinator.device_info
         self._install_task: asyncio.Task[None] | None = None
+        self._queued_install_task: asyncio.Task[None] | None = None
+        # Set before the task is created: it starts eagerly, and re-queueing
+        # from inside it must not start another one
+        self._installing_queued = False
         self._release_notes_version: str | None = None
         self._release_notes: str | None = None
 
@@ -141,7 +149,9 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
 
     @property
     def in_progress(self) -> bool:
-        """Return whether an OTA install is under way."""
+        """Return whether an OTA install is under way, or queued for the next wake."""
+        if self.coordinator.firmware_install_queued or self._installing_queued:
+            return True
         ota_data = self.coordinator.data.get("ota", {})
         if ota_data.get("state") in _ACTIVE_OTA_STATES:
             return True
@@ -163,14 +173,91 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
         return {
             "ota_state": ota_data.get("state", "idle"),
             "ota_error": ota_data.get("error_message") or None,
+            "install_queued": self.coordinator.firmware_install_queued,
         }
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
-        """Trigger the device's OTA firmware update."""
+        """Trigger the device's OTA firmware update, or queue it while the frame sleeps."""
+        if self.coordinator.firmware_install_queued or self._installing_queued:
+            return
         ota_data = self.coordinator.data.get("ota", {})
         if ota_data.get("state") in _ACTIVE_OTA_STATES:
             raise HomeAssistantError("Firmware update is already in progress")
 
+        if self.coordinator.reported_asleep:
+            self._queue_install()
+            return
+        try:
+            await self._async_install_now()
+        except _FrameUnreachable:
+            # Went to sleep without saying so, or is off the network
+            self._queue_install()
+
+    async def async_added_to_hass(self) -> None:
+        """Also send an install queued before a restart: the first poll came first."""
+        await super().async_added_to_hass()
+        self._install_queued_if_up()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Follow a queued install once the frame has it, or send it to a frame that is up."""
+        if self.coordinator.pop_firmware_install_handover():
+            # The frame got it in the reply to its online notification
+            self._start_tracking()
+        else:
+            self._install_queued_if_up()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _install_queued_if_up(self) -> None:
+        """Send a queued install to a frame that answered a poll."""
+        if (
+            self.coordinator.firmware_install_queued
+            and self.coordinator.available
+            and not self._installing_queued
+        ):
+            # Answered without going through an online notification: a frame
+            # that stays awake, back on the network
+            self._installing_queued = True
+            self._queued_install_task = self.hass.async_create_background_task(
+                self._async_install_queued(),
+                name=f"esp32_photoframe_queued_ota_{self._attr_unique_id}",
+            )
+
+    async def _async_install_queued(self) -> None:
+        """Install the queued update on a frame that answered a poll."""
+        try:
+            if not self.coordinator.take_firmware_install_request(handed_over=False):
+                return
+            try:
+                await self._async_install_now()
+            except _FrameUnreachable:
+                # Off the network again: kept for its next wake or poll
+                self.coordinator.queue_firmware_install()
+            except asyncio.CancelledError:
+                # HA stopping or the integration reloading: kept too
+                self.coordinator.queue_firmware_install()
+                raise
+            except HomeAssistantError as err:
+                _LOGGER.error("Queued firmware update failed: %s", err)
+        finally:
+            self._installing_queued = False
+            self._queued_install_task = None
+            self.async_write_ha_state()
+
+    def _queue_install(self) -> None:
+        """Have the frame install the update when it next wakes up."""
+        if not self.coordinator.can_queue_firmware_install:
+            raise HomeAssistantError(
+                "The frame is asleep. Wake it up (press its button) and install again, "
+                "or update its firmware so updates can wait for its next wake"
+            )
+        _LOGGER.info("Frame is asleep; installing the firmware update when it next wakes")
+        self.coordinator.queue_firmware_install()
+        self.async_write_ha_state()
+
+    async def _async_install_now(self) -> None:
+        """Install on a frame that is awake."""
         # /api/ota/check is synchronous on the frame (up to 30 s) and answers
         # with the result, leaving the device in the update_available state
         # that /api/ota/update requires.
@@ -180,11 +267,19 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
             raise HomeAssistantError("The frame reports no firmware update available")
 
         await self._async_post_ota("update", timeout=10)
+        self._start_tracking()
 
-        self._install_task = self.hass.async_create_task(
-            self._async_track_install(),
-            name=f"esp32_photoframe_ota_{self._attr_unique_id}",
-        )
+    def _start_tracking(self) -> None:
+        """Follow the frame's install progress until it finishes.
+
+        In the background, like the queued install: HA startup must not wait
+        minutes for an install it resumed.
+        """
+        if self._install_task is None or self._install_task.done():
+            self._install_task = self.hass.async_create_background_task(
+                self._async_track_install(),
+                name=f"esp32_photoframe_ota_{self._attr_unique_id}",
+            )
         self.async_write_ha_state()
 
     async def _async_post_ota(self, action: str, timeout: int) -> dict[str, Any]:
@@ -206,6 +301,8 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
                     raise HomeAssistantError(
                         payload.get("message", f"Device rejected OTA {action}")
                     )
+        except (aiohttp.ClientConnectionError, TimeoutError) as err:
+            raise _FrameUnreachable(f"OTA {action} failed: the frame did not answer") from err
         except aiohttp.ClientError as err:
             raise HomeAssistantError(f"OTA {action} failed: {err}") from err
         return payload
@@ -242,6 +339,7 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
 
     async def async_will_remove_from_hass(self) -> None:
         """Cancel OTA tracking when the entity is removed."""
-        if self._install_task is not None:
-            self._install_task.cancel()
+        for task in (self._install_task, self._queued_install_task):
+            if task is not None:
+                task.cancel()
         await super().async_will_remove_from_hass()

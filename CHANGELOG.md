@@ -11,6 +11,11 @@
   sleeps is sent at its next wake. The **Firmware** update entity shows the
   frame as updating itself automatically while the switch is on. Frames on
   older firmware do not report the setting and get no switch.
+- **Install firmware on a sleeping frame.** Installing from the **Firmware**
+  update entity while the frame is in deep sleep no longer fails: the install
+  waits, shown as in progress, and the frame runs it at its next wake. Needs
+  firmware with the same support as Auto update firmware; frames on older
+  firmware still have to be woken up first.
 
 ## v2.13.0
 

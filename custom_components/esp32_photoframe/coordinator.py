@@ -196,6 +196,15 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             dict(pending) if isinstance(pending, dict) else {}
         )
 
+        # A firmware install asked for while the frame slept, handed to it in
+        # the reply to its next online notification (see view.py)
+        self._firmware_install_queued: bool = bool(
+            entry.data.get("pending_firmware_install", False)
+        )
+        # Set when the queued install was just handed over, until the update
+        # entity picks it up to follow the install
+        self._firmware_install_handed_over: bool = False
+
         # Device message from the most recent semantic (HTTP 400) rejection,
         # consumed by async_set_config to surface the error to the user
         self._last_rejection: str | None = None
@@ -330,6 +339,9 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             config_data = await self._fetch_config()
             _LOGGER.debug("Config data fetched: %s", bool(config_data))
             if config_data:
+                # It answered, so it's awake whatever the last notification
+                # said (an online notification can get lost)
+                self._device_online = True
                 self._last_config_data = config_data
                 # Persist so firmware-gated entities and editable values survive
                 # an HA restart while the device is asleep (config isn't fetched
@@ -723,6 +735,55 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
     def is_key_pending(self, key: str) -> bool:
         """Return True if the given config key has an unpushed pending change."""
         return key in self._pending_config_changes
+
+    @property
+    def can_queue_firmware_install(self) -> bool:
+        """Whether the frame's firmware installs an update HA queued for its next wake.
+
+        Firmware that reports auto_update also reads install_update from the
+        reply to its online notification; older firmware ignores it.
+        """
+        return "auto_update" in self._last_config_data
+
+    @property
+    def reported_asleep(self) -> bool:
+        """Whether the frame said it was going to sleep and hasn't checked in since."""
+        return not self._device_online
+
+    @property
+    def firmware_install_queued(self) -> bool:
+        """Whether a firmware install waits for the frame's next wake."""
+        return self._firmware_install_queued
+
+    def queue_firmware_install(self) -> None:
+        """Have the frame install the latest firmware when it next wakes."""
+        self._set_firmware_install_queued(True)
+
+    def take_firmware_install_request(self, handed_over: bool = True) -> bool:
+        """Return whether an install is queued, and clear it: the frame is being told.
+
+        handed_over: the frame runs it on its own (the notify reply), so the
+        update entity should follow it; False when the caller installs it.
+        """
+        if not self._firmware_install_queued:
+            return False
+        self._firmware_install_handed_over = handed_over
+        self._set_firmware_install_queued(False)
+        return True
+
+    def pop_firmware_install_handover(self) -> bool:
+        """Return whether a queued install was just handed to the frame, once."""
+        handed_over = self._firmware_install_handed_over
+        self._firmware_install_handed_over = False
+        return handed_over
+
+    def _set_firmware_install_queued(self, queued: bool) -> None:
+        self._firmware_install_queued = queued
+        # Persisted, so a queued install survives an HA restart like pending
+        # config changes do
+        new_data = {**self.entry.data, "pending_firmware_install": queued}
+        self.hass.config_entries.async_update_entry(self.entry, data=new_data)
+        self.async_update_listeners()
 
     @property
     def has_config_data(self) -> bool:

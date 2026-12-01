@@ -276,6 +276,7 @@ class PhotoFrameNotifyView(HomeAssistantView):
             if not coordinator:
                 return web.Response(status=404, text="Device not found")
 
+            online = state not in ("offline", "update")
             if state == "offline":
                 # Mark device as offline
                 _LOGGER.info("Device %s going offline (deep sleep)", device_name)
@@ -302,9 +303,15 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 self.hass.async_create_task(coordinator.async_request_refresh())
 
             # Answer the device's rotation-gate question (piggybacked on the
-            # online notification): { "rotate": true|false }.
-            rotate = should_rotate(self.hass, coordinator.entry)
-            return web.json_response({"rotate": rotate})
+            # online notification): { "rotate": true|false }, plus
+            # "install_update": true when a queued install is handed over.
+            reply = {"rotate": should_rotate(self.hass, coordinator.entry)}
+            # A firmware install queued while it slept: the frame runs it during
+            # this wake and stays up until it finishes
+            if online and coordinator.take_firmware_install_request():
+                _LOGGER.info("Asking device %s to install the latest firmware", device_name)
+                reply["install_update"] = True
+            return web.json_response(reply)
         except Exception as err:
             _LOGGER.error("Error processing notification: %s", err)
             return web.Response(status=400, text=f"Error: {err}")

@@ -7,6 +7,7 @@ header is attached under the frame's base URL only, and the GitHub request
 goes through Home Assistant's plain session.
 """
 
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -64,6 +65,7 @@ def update_entity(hass, entry):
         },
         "system_info": {},
     }
+    coordinator._last_update_time = datetime.now()  # awake: installs straight away
     entity = PhotoFrameFirmwareUpdate(coordinator, entry)
     entity.hass = hass
     entity.async_write_ha_state = MagicMock()
