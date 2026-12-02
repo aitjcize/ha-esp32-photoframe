@@ -118,27 +118,41 @@ class PhotoFrameRotationScheduleText(PendingConfigEntityMixin, CoordinatorEntity
             rules = [rules]
         return [str(r).strip() for r in rules if str(r).strip()]
 
+    def _shown_rules(self) -> list[str]:
+        """The leading rules whose joined text fits in the state."""
+        rules = self._rules()
+        while len("; ".join(rules)) > self._attr_native_max and len(rules) > 1:
+            rules = rules[:-1]
+        return rules
+
+    def _truncated(self) -> bool:
+        return len(self._shown_rules()) < len(self._rules())
+
     @property
     def native_value(self) -> str | None:
         """Return the rotation schedule as a "; "-joined cron string."""
-        joined = "; ".join(self._rules())
-        if len(joined) > 255:
-            # A TextEntity state longer than native_max raises; the full rule
-            # list stays readable via the `rules` attribute, and the ellipsis
-            # fails the input pattern so a truncated value can't be saved
-            # back by accident.
-            return joined[:254] + "…"
-        return joined
+        # A TextEntity state longer than native_max, or one that fails the
+        # pattern, raises. Keep the whole rules that fit; the full rule list
+        # stays readable via the `rules` attribute.
+        return "; ".join(self._shown_rules())
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Expose the schedule as a proper list alongside the joined state."""
         attrs = dict(super().extra_state_attributes or {})
         attrs["rules"] = self._rules()
+        attrs["truncated"] = self._truncated()
         return attrs
 
     async def async_set_value(self, value: str) -> None:
         """Set the rotation schedule from a "; "/newline-separated cron string."""
+        if self._truncated():
+            # The state shows only the rules that fit, so a value edited from
+            # it would silently drop the rest
+            raise ServiceValidationError(
+                f"This frame's schedule has {len(self._rules())} rules, more than "
+                "fit here; edit it in the frame's web UI"
+            )
         rules = [r.strip() for r in value.replace("\n", ";").split(";")]
         rules = [r for r in rules if r]
         if not rules:

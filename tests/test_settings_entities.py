@@ -4,6 +4,8 @@ Config entities write PATCH /api/config (queued while the frame sleeps);
 image-processing entities write the whole processing-settings object.
 """
 
+import re
+
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -284,20 +286,37 @@ async def test_rotation_schedule_refuses_bad_rules(hass, frame, setup_frame, val
     assert frame.sent("patch", API_CONFIG) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The truncated state ends in an ellipsis, which TextEntity refuses to publish "
-    "because it fails the entity's own pattern: a schedule over 255 characters makes "
-    "the state write raise instead of showing a truncated value.",
-)
 async def test_long_rotation_schedule_is_truncated_in_the_state(hass, frame, setup_frame):
     rules = [f"{m} {h} 0,1,2,3,4,5,6" for m, h in zip(range(10, 17), range(1, 8))] * 2
     await _set_config(hass, setup_frame, frame, {"rotate_cron": rules})
 
+    # The state keeps the whole rules that fit in 255 characters, so it still
+    # matches the entity's pattern; the attribute has them all.
     state = hass.states.get("text.frame_rotation_schedule")
-    assert len(state.state) == 255
-    assert state.state.endswith("…")
+    assert state.state == "; ".join(rules[:12])
+    assert len(state.state) <= 255
+    entity = hass.data["entity_components"]["text"].get_entity("text.frame_rotation_schedule")
+    assert re.match(entity.pattern, state.state)
     assert state.attributes["rules"] == rules
+    assert state.attributes["truncated"] is True
+
+
+async def test_a_truncated_rotation_schedule_cannot_be_saved_back(hass, frame, setup_frame):
+    rules = [f"{m} {h} 0,1,2,3,4,5,6" for m, h in zip(range(10, 17), range(1, 8))] * 2
+    await _set_config(hass, setup_frame, frame, {"rotate_cron": rules})
+    shown = hass.states.get("text.frame_rotation_schedule").state
+    patches = len(frame.sent("patch", API_CONFIG))
+
+    # Saving the shown (shorter) value, or an edit of it, would drop the
+    # hidden rules
+    with pytest.raises(ServiceValidationError, match="more than fit here"):
+        await hass.services.async_call(
+            "text",
+            "set_value",
+            {"entity_id": "text.frame_rotation_schedule", "value": shown},
+            blocking=True,
+        )
+    assert len(frame.sent("patch", API_CONFIG)) == patches
 
 
 async def test_rotation_schedule_from_a_single_string(hass, frame, setup_frame):
