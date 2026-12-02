@@ -14,3 +14,13 @@ line-length = 100
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# `make coverage` (and CI) fail below this. Set just under what the suite
+# reaches (99% when it was added), so a change that lands untested code shows.
+[tool.coverage.run]
+source = ["custom_components/esp32_photoframe"]
+
+[tool.coverage.report]
+fail_under = 97
+show_missing = true
+skip_covered = true
