@@ -120,8 +120,23 @@ async def test_board_identity_becomes_the_device_make(
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, DEVICE_ID)})
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)
     assert (device.manufacturer, device.model) == (manufacturer, board)
+
+
+async def test_board_identity_avoids_the_deprecated_device_lookup(hass, frame, config_entry):
+    """Looking a device up by identifiers alone stops working in HA 2027.8."""
+    frame.system_info["board_name"] = "seeedstudio_reterminal_e1002"
+    with patch.object(
+        dr.DeviceRegistry,
+        "async_get_device",
+        side_effect=AssertionError("deprecated device lookup"),
+    ):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)
+    assert device.manufacturer == "Seeed Studio"
 
 
 async def test_frame_without_a_board_name_keeps_the_default(hass, frame, config_entry):

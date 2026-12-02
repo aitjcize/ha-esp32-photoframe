@@ -783,10 +783,13 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             return
         self.device_info["manufacturer"] = manufacturer
         self.device_info["model"] = board
+        # This entry's own device: identifiers alone no longer pick one device
+        # (another integration's entry may reuse them), and the lookup by
+        # identifiers is deprecated
         registry = dr.async_get(self.hass)
-        device = registry.async_get_device(identifiers=self.device_info["identifiers"])
-        if device:
-            registry.async_update_device(device.id, manufacturer=manufacturer, model=board)
+        for device in dr.async_entries_for_config_entry(registry, self.entry.entry_id):
+            if device.identifiers & self.device_info["identifiers"]:
+                registry.async_update_device(device.id, manufacturer=manufacturer, model=board)
 
     async def fetch_current_image(self) -> None:
         """Fetch and cache the current image from the device."""

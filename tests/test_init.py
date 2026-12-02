@@ -30,7 +30,8 @@ async def test_setup_reads_the_frame_and_registers_everything(hass, config_entry
     assert hass.services.has_service(DOMAIN, SERVICE_ROTATE)
     assert hass.services.has_service(DOMAIN, SERVICE_DISPLAY_IMAGE)
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, DEVICE_ID)})
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)
+    assert device.identifiers == {(DOMAIN, DEVICE_ID)}
     assert device.name == "Frame"
     # The board the frame reports replaces the default make/model
     assert device.manufacturer == "Waveshare"
