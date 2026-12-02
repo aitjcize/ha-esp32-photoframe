@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A long rotation schedule no longer breaks its entity.** A schedule
+  whose rules ran past the 255 characters a text entity holds was cut
+  mid-rule, which the entity then refused to show. It now shows the whole
+  rules that fit; the `rules` attribute lists all of them, and a
+  `truncated` attribute says when some are left out. A schedule shown
+  truncated can't be saved from Home Assistant, since that would drop the
+  hidden rules: edit it in the frame's web UI.
+- **No deprecation warning at startup.** The integration looked its device
+  up in a way Home Assistant deprecated (it stops working in 2027.8).
+
 ## v2.14.0
 
 ### Added
