@@ -30,12 +30,19 @@ def ha_url(hass):
 
 
 @pytest.fixture
-def no_setup():
-    """Create the entry without setting the integration up."""
-    with patch(
-        "custom_components.esp32_photoframe.async_setup_entry", return_value=True
-    ) as setup_entry:
+async def no_setup(hass):
+    """Create the entry without setting the integration up (or tearing it down)."""
+    with (
+        patch(
+            "custom_components.esp32_photoframe.async_setup_entry", return_value=True
+        ) as setup_entry,
+        patch("custom_components.esp32_photoframe.async_unload_entry", return_value=True),
+    ):
         yield setup_entry
+        # Unload while the patch still holds; hass's own teardown would run the
+        # real async_unload_entry on an entry that was never set up.
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def _start(hass):
