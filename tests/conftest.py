@@ -33,6 +33,12 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
+@pytest.fixture(autouse=True)
+def no_asleep_check_delay(monkeypatch):
+    """Sleep checks don't wait out the frame's shutdown in tests."""
+    monkeypatch.setattr("custom_components.esp32_photoframe.coordinator._ASLEEP_CHECK_DELAY", 0)
+
+
 @pytest.fixture
 def enable_all_entities():
     """Register the entities that are disabled by default as enabled."""

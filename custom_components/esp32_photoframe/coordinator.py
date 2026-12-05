@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import os
 import re
+import time
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -35,6 +36,11 @@ from .const import (
 from .utils import normalize_firmware_version
 
 _LOGGER = logging.getLogger(__name__)
+
+# How often an unverified going-to-sleep notice may make HA check the frame
+_ASLEEP_CHECK_INTERVAL = 10.0
+# The frame turns Wi-Fi off only after HA answers its notice, so wait first
+_ASLEEP_CHECK_DELAY = 5.0
 
 
 # Frame config keys never written to the config entry (see _save_cached_config)
@@ -245,6 +251,10 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         self._availability_check_task: asyncio.Task | None = None
         # Whether "offline during setup" was logged (once per frame, not every poll)
         self._setup_offline_warned = False
+        self._last_asleep_check = -_ASLEEP_CHECK_INTERVAL
+        # Counts the times the frame was marked online, so a slow sleep check
+        # can tell it came back meanwhile
+        self._online_count = 0
 
         # Cache last known config data from device. Seeded from the config entry
         # so firmware-gated entities resolve immediately after an HA restart,
@@ -402,7 +412,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             if config_data:
                 # It answered, so it's awake whatever the last notification
                 # said (an online notification can get lost)
-                self._device_online = True
+                self.mark_online()
                 self._last_config_data = config_data
                 # Persist so firmware-gated entities and editable values survive
                 # an HA restart while the device is asleep (config isn't fetched
@@ -919,6 +929,31 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         reply to its online notification; older firmware ignores it.
         """
         return "auto_update" in self._last_config_data
+
+    async def async_check_asleep(self) -> None:
+        """Take an unverified going-to-sleep notice if the frame no longer answers."""
+        # At most one check per interval, however many notices arrive
+        now = time.monotonic()
+        if now - self._last_asleep_check < _ASLEEP_CHECK_INTERVAL:
+            return
+        self._last_asleep_check = now
+        online_count = self._online_count
+        await asyncio.sleep(_ASLEEP_CHECK_DELAY)
+        try:
+            async with self.session.get(
+                f"{self.host}{API_BATTERY}", timeout=aiohttp.ClientTimeout(total=10)
+            ):
+                return  # any answer, even an error status, means it's awake
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+            pass
+        if self._online_count == online_count:
+            self._device_online = False
+            self.async_set_updated_data(self.data)
+
+    def mark_online(self) -> None:
+        """Note that the frame is awake."""
+        self._device_online = True
+        self._online_count += 1
 
     @property
     def reported_asleep(self) -> bool:

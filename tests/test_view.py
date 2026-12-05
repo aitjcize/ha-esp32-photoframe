@@ -209,6 +209,25 @@ async def test_notify_from_a_stranger_warns_once(
     assert not setup_frame.reported_asleep  # a stranger can't put it to sleep
 
 
+async def test_offline_from_another_address_counts_once_the_frame_stops_answering(
+    hass, hass_client_no_auth, frame, setup_frame
+):
+    """Behind a proxy the notice can't be traced to the frame; its silence confirms it (#16)."""
+    frame.system_info["ip"] = "192.168.1.77"  # not where the test client posts from
+    await setup_frame.async_refresh()
+    frame.unreachable.add("*")  # asleep by the time HA checks
+    client = await hass_client_no_auth()
+
+    resp = await client.post(
+        "/api/esp32_photoframe/notify", json={"device_id": DEVICE_ID, "state": "offline"}
+    )
+    assert resp.status == 200
+    await hass.async_block_till_done()
+
+    assert setup_frame.reported_asleep
+    assert not setup_frame.available
+
+
 async def test_notify_handler_errors_are_a_bad_request(hass):
     """Anything that goes wrong inside the handler is a 400, never a 500."""
     request = SimpleNamespace(json=AsyncMock(return_value={"device_id": DEVICE_ID}))

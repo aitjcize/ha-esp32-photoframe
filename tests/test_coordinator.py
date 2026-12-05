@@ -245,6 +245,60 @@ async def test_offline_during_setup_warns_once_per_frame(hass, frame, config_ent
     assert levels("is back online") == ["INFO"]
 
 
+async def test_any_answer_means_the_frame_is_awake(hass, frame, setup_frame):
+    frame.status[("get", API_BATTERY)] = 500
+
+    await setup_frame.async_check_asleep()
+
+    assert not setup_frame.reported_asleep
+
+
+async def test_a_sleep_check_overtaken_by_a_wake_is_dropped(hass, frame, setup_frame):
+    """The frame came back while HA was still waiting on it; the wake wins."""
+    frame.unreachable.add("*")
+    real_get = setup_frame.session.get
+
+    def get_then_wake(*args, **kwargs):
+        setup_frame.mark_online()  # an online notification lands meanwhile
+        return real_get(*args, **kwargs)
+
+    with patch.object(setup_frame.session, "get", get_then_wake):
+        await setup_frame.async_check_asleep()
+
+    assert not setup_frame.reported_asleep
+
+
+async def test_a_sleep_check_waits_for_the_frame_to_shut_down(
+    hass, frame, setup_frame, monkeypatch
+):
+    """The frame stays up until HA answers its notice, so asking at once finds it awake."""
+    monkeypatch.setattr("custom_components.esp32_photoframe.coordinator._ASLEEP_CHECK_DELAY", 5)
+    real_sleep = asyncio.sleep
+
+    async def shut_down(seconds):
+        assert seconds == 5
+        frame.unreachable.add("*")  # Wi-Fi goes off while HA waits
+        await real_sleep(0)
+
+    frame.requests.clear()
+    with patch("custom_components.esp32_photoframe.coordinator.asyncio.sleep", shut_down):
+        await setup_frame.async_check_asleep()
+
+    assert len(frame.sent("get", API_BATTERY)) == 1
+    assert setup_frame.reported_asleep
+
+
+async def test_sleep_checks_are_rate_limited(hass, frame, setup_frame):
+    """A burst of unverified notices reaches the frame once, not once each."""
+    frame.unreachable.add("*")
+    frame.requests.clear()
+
+    await asyncio.gather(*(setup_frame.async_check_asleep() for _ in range(5)))
+
+    assert len(frame.sent("get", API_BATTERY)) == 1
+    assert setup_frame.reported_asleep
+
+
 async def test_availability_loop_survives_an_error(hass, config_entry, caplog):
     coordinator = PhotoFrameCoordinator(hass, config_entry)
     coordinator._availability_check_task.cancel()

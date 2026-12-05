@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **A frame that reaches Home Assistant through a proxy shows as offline
+  when it sleeps (#16).** Its going-to-sleep notice comes from the proxy's
+  address, not the frame's, so it was only used to check the frame, and the
+  frame stayed **Online**. Now, if the frame no longer answers that check,
+  the notice counts.
 - **Fewer polls and warnings for sleeping frames (#11).** A frame that said
   it's going to sleep is no longer polled every minute; its next wake
   notice brings it back. After a Home Assistant restart, a frame that hasn't

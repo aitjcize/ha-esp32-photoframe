@@ -80,9 +80,12 @@ async def test_another_address_only_prompts_a_poll(hass, notify):
         refresh.assert_called()
         push.assert_not_called()
 
-        coordinator._device_online = True
+    # "Going to sleep" isn't taken on its word either; HA checks the frame
+    coordinator._device_online = True
+    with patch.object(coordinator, "async_check_asleep") as check:
         await notify("offline")
         assert coordinator._device_online
+        check.assert_called_once()
 
 
 async def test_the_address_the_frame_answered_from_is_believed(hass, notify):

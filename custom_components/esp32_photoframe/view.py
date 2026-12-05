@@ -302,8 +302,8 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 return web.Response(status=404, text="Device not found")
 
             # Anyone on the network can post this with the frame's MAC. From
-            # another address it can't mark the frame asleep or take a queued
-            # install; it only prompts a poll, which asks the frame itself.
+            # another address it can't take a queued install, and only marks
+            # the frame asleep if a poll then finds it not answering.
             if not coordinator.is_frame_address(request.remote):
                 # Until a poll has reached the frame (the first wake after an
                 # upgrade) its address isn't known, which is no cause for alarm
@@ -321,7 +321,10 @@ class PhotoFrameNotifyView(HomeAssistantView):
                     device_name,
                     request.remote,
                 )
-                self.hass.async_create_task(coordinator.async_request_refresh())
+                if state == "offline":
+                    self.hass.async_create_task(coordinator.async_check_asleep())
+                else:
+                    self.hass.async_create_task(coordinator.async_request_refresh())
                 return web.json_response({"rotate": should_rotate(self.hass, coordinator.entry)})
 
             online = state not in ("offline", "update")
@@ -336,7 +339,7 @@ class PhotoFrameNotifyView(HomeAssistantView):
                     "Device %s has updates, triggering coordinator refresh",
                     device_name,
                 )
-                coordinator._device_online = True
+                coordinator.mark_online()
                 # Push any pending config changes now that the device webserver is up
                 self.hass.async_create_task(coordinator.async_push_pending_config())
                 # Schedule refresh in background to avoid blocking HTTP response
@@ -346,7 +349,7 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 # Device is online - push pending config and refresh to pick up
                 # any changes the user may have made via the device web UI
                 _LOGGER.info("Device %s is online", device_name)
-                coordinator._device_online = True
+                coordinator.mark_online()
                 self.hass.async_create_task(coordinator.async_push_pending_config())
                 self.hass.async_create_task(coordinator.async_request_refresh())
 
