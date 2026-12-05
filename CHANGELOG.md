@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Fewer polls and warnings for sleeping frames (#11).** A frame that said
+  it's going to sleep is no longer polled every minute; its next wake
+  notice brings it back. After a Home Assistant restart, a frame that hasn't
+  woken yet logs "offline during setup" once instead of on every poll, and
+  an info message when it's back.
+
 ## v2.14.1
 
 ### Fixed

@@ -243,6 +243,8 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         self._availability_timeout = timedelta(minutes=2)  # Device offline after 2 min
         self._availability_check_interval = timedelta(minutes=1)  # Check periodically when offline
         self._availability_check_task: asyncio.Task | None = None
+        # Whether "offline during setup" was logged (once per frame, not every poll)
+        self._setup_offline_warned = False
 
         # Cache last known config data from device. Seeded from the config entry
         # so firmware-gated entities resolve immediately after an HA restart,
@@ -474,6 +476,9 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 # Keep existing cached image if fetch fails
                 _LOGGER.debug("Failed to fetch current image, keeping cached version")
 
+            if self._setup_offline_warned and (battery_data or config_data):
+                self._setup_offline_warned = False
+                _LOGGER.info("Device %s is back online", self.host)
             return {
                 "config": self._get_effective_config(),
                 "battery": battery_data,
@@ -499,7 +504,9 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 }
             # Device is offline during setup (e.g., HA restart while device asleep)
             # Return empty data to allow integration to load - it will update when device wakes
-            _LOGGER.warning(
+            log = _LOGGER.debug if self._setup_offline_warned else _LOGGER.warning
+            self._setup_offline_warned = True
+            log(
                 "Device offline during setup (likely in deep sleep), integration will update when device wakes: %s",
                 err,
             )
@@ -1134,8 +1141,9 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 # Wait for the check interval
                 await asyncio.sleep(self._availability_check_interval.total_seconds())
 
-                # Only check if device is currently unavailable
-                if not self.available:
+                # Only check if device is currently unavailable; a frame that
+                # said it's going to sleep says when it's back
+                if not self.available and not self.reported_asleep:
                     _LOGGER.debug("Device unavailable, checking if it's back online")
                     try:
                         # Try to refresh data to check if device is back

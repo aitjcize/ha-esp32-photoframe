@@ -207,6 +207,44 @@ async def test_availability_loop_polls_an_unavailable_frame(hass, config_entry):
     assert task.done() and not task.cancelled()
 
 
+async def test_availability_loop_leaves_a_sleeping_frame_alone(hass, config_entry):
+    """A frame that said it's going to sleep isn't polled until it says it's back (#11)."""
+    coordinator = PhotoFrameCoordinator(hass, config_entry)
+    coordinator._availability_check_task.cancel()
+    coordinator._device_online = False
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            raise asyncio.CancelledError
+
+    with patch(
+        "custom_components.esp32_photoframe.coordinator.asyncio.sleep", fake_sleep
+    ), patch.object(coordinator, "async_request_refresh") as refresh:
+        await coordinator._availability_check_loop()
+
+    refresh.assert_not_called()
+
+
+async def test_offline_during_setup_warns_once_per_frame(hass, frame, config_entry, caplog):
+    """After an HA restart a sleeping frame is reported once, not on every poll (#11)."""
+    coordinator = PhotoFrameCoordinator(hass, config_entry)
+    coordinator._availability_check_task.cancel()
+    frame.unreachable.add("*")
+
+    def levels(text):
+        return [r.levelname for r in caplog.records if text in r.message]
+
+    for _ in range(3):
+        await _refresh(hass, coordinator)
+    assert levels("offline during setup") == ["WARNING", "DEBUG", "DEBUG"]
+
+    frame.unreachable.clear()
+    await _refresh(hass, coordinator)
+    assert levels("is back online") == ["INFO"]
+
+
 async def test_availability_loop_survives_an_error(hass, config_entry, caplog):
     coordinator = PhotoFrameCoordinator(hass, config_entry)
     coordinator._availability_check_task.cancel()
