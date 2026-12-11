@@ -131,7 +131,8 @@ class PhotoFrameScurveStrengthNumber(PhotoFrameProcessingNumber):
 class PhotoFrameScurveShadowBoostNumber(PhotoFrameProcessingNumber):
     """S-curve shadow boost for PhotoFrame image processing."""
 
-    _attr_native_min_value = 0.0
+    # Negative compresses the shadows instead of lifting them
+    _attr_native_min_value = -1.0
     _attr_native_max_value = 1.0
     _attr_icon = "mdi:brightness-4"
     _attr_name = "S-curve shadow boost"

@@ -488,6 +488,18 @@ async def test_processing_write_sends_the_whole_object(
     assert setup_frame.data["processing_settings"] == {**before, **change}
 
 
+async def test_shadow_boost_goes_negative(hass, frame, enable_all_entities, setup_frame):
+    # Below 0 compresses the shadows instead of lifting them (esp32-photoframe#117)
+    frame.processing["shadowBoost"] = 0.2
+    await setup_frame.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("number.frame_s_curve_shadow_boost").attributes["min"] == -1.0
+
+    await _call(hass, "number", "set_value", "number.frame_s_curve_shadow_boost", value=-0.5)
+
+    assert frame.sent("post", API_PROCESSING_SETTINGS)[-1]["shadowBoost"] == -0.5
+
+
 async def test_processing_switch_turns_on(hass, frame, enable_all_entities, setup_frame):
     frame.processing["compressDynamicRange"] = False
     await setup_frame.async_refresh()

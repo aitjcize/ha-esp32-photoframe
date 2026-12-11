@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **S-curve shadow boost goes negative.** It now runs from -1 to 1: below 0
+  it compresses (darkens) the shadows instead of lifting them
+  (esp32-photoframe#117).
+
 ## v2.14.2
 
 ### Fixed
