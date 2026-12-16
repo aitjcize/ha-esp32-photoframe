@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.14.4
+
+### Fixed
+
+- **No error in the log after a queued firmware install (#17).** After the
+  install, the frame restarts into the new firmware and goes straight back
+  to sleep. Where a connection to a sleeping frame times out instead of
+  being refused (a frame on another VLAN, say), the update entity's
+  progress tracker ended with an unhandled `TimeoutError`. It now treats
+  that like any frame that doesn't answer, and stops following the install
+  once the frame says it went to sleep; its next wake reports the new
+  version.
+
 ## v2.14.3
 
 ### Changed
