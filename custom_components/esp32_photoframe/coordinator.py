@@ -724,8 +724,10 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     "progress_percent": data.get("progress_percent", 0),
                     "error_message": data.get("error_message", ""),
                 }
-        except aiohttp.ClientError as err:
-            _LOGGER.debug("Failed to fetch OTA status: %s", err)
+        # A connect to a sleeping frame can hang until the timeout, which is no
+        # ClientError (#17)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+            _LOGGER.debug("Failed to fetch OTA status: %r", err)
             return {}
 
     async def async_refresh_ota_status(self) -> dict[str, Any]:

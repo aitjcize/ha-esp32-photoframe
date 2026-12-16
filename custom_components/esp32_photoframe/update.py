@@ -312,6 +312,10 @@ class PhotoFrameFirmwareUpdate(CoordinatorEntity, UpdateEntity):
         try:
             for _ in range(_OTA_POLL_ATTEMPTS):
                 await asyncio.sleep(_OTA_POLL_INTERVAL)
+                # A scheduled wake restarts into the install and sleeps again; its
+                # next wake reports the version (#17)
+                if self.coordinator.reported_asleep:
+                    return
                 ota_data = await self.coordinator.async_refresh_ota_status()
                 if not ota_data:
                     continue

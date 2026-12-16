@@ -247,6 +247,47 @@ async def test_tracking_gives_up_after_its_attempts(hass, frame, setup_frame, fa
     assert len(frame.sent("get", API_OTA_STATUS)) == 1 + 3  # setup poll, then 3 tries
 
 
+async def test_tracking_outlives_a_frame_whose_connect_times_out(
+    hass, frame, setup_frame, fast_polling, caplog
+):
+    frame.timing_out.add(API_OTA_STATUS)
+
+    with patch.object(update_module, "_OTA_POLL_ATTEMPTS", 3):
+        await _install(hass)
+        entity = _entity(hass)
+        for _ in range(20):
+            if entity._install_task is None:
+                break
+            await hass.async_block_till_done()
+        else:
+            pytest.fail("install tracking never gave up")
+
+    # Gave up after its attempts rather than dying on the first timeout (#17)
+    assert "Timed out waiting for firmware update status" in caplog.text
+
+
+async def test_tracking_stops_when_the_frame_goes_to_sleep(
+    hass, frame, setup_frame, fast_polling, caplog
+):
+    frame.ota.update(state="downloading", progress_percent=93)
+    await _install(hass)
+    entity = _entity(hass)
+    assert entity.in_progress
+
+    # The wake restarted into the install and went back to sleep (#17)
+    setup_frame._device_online = False
+    polls = len(frame.sent("get", API_OTA_STATUS))
+    for _ in range(20):
+        if entity._install_task is None:
+            break
+        await hass.async_block_till_done()
+    else:
+        pytest.fail("install tracking went on after the frame went to sleep")
+
+    assert len(frame.sent("get", API_OTA_STATUS)) - polls <= 1
+    assert "Timed out" not in caplog.text
+
+
 async def test_removing_the_entity_stops_following_the_install(
     hass, frame, config_entry, setup_frame
 ):

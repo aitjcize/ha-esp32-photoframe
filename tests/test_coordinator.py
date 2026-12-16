@@ -531,6 +531,14 @@ async def test_refresh_ota_status_when_the_frame_does_not_answer(hass, frame, se
     assert setup_frame.data["ota"]["current_version"] == "v2.20.1"
 
 
+async def test_refresh_ota_status_when_the_connect_times_out(hass, frame, setup_frame):
+    # A sleeping frame on another VLAN: no refusal, just the timeout (#17)
+    frame.timing_out.add("/api/ota/status")
+
+    assert await setup_frame.async_refresh_ota_status() == {}
+    assert setup_frame.data["ota"]["current_version"] == "v2.20.1"
+
+
 # --- Saved image --------------------------------------------------------------
 
 

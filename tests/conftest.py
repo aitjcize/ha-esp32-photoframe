@@ -107,6 +107,8 @@ class FakeFrame:
         self.reject: dict[str, str] = {}
         # Paths that fail as if the frame were off the network ("*" for all)
         self.unreachable: set[str] = set()
+        # Paths whose connect hangs until the client's timeout ("*" for all)
+        self.timing_out: set[str] = set()
         self.requests: list[tuple[str, str, object]] = []
         pattern = re.compile("^" + re.escape(host) + "/")
         for method in ("get", "post", "patch"):
@@ -129,6 +131,8 @@ class FakeFrame:
             return AiohttpClientMockResponse(
                 method, url, exc=aiohttp.ClientConnectionError("frame is asleep")
             )
+        if "*" in self.timing_out or path in self.timing_out:
+            return AiohttpClientMockResponse(method, url, exc=TimeoutError())
         if (status := self.status.get((method, path))) is not None:
             return self._reply(method, url, status=status, json={"message": f"HTTP {status}"})
         if (body := self.body.get((method, path))) is not None:
