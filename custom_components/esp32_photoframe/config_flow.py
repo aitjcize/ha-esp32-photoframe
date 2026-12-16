@@ -72,9 +72,9 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         # password as a connection failure.
         raise
     except aiohttp.ClientError as err:
-        raise CannotConnect(f"Connection failed: {err}")
+        raise CannotConnect(f"Connection failed: {err}") from err
     except Exception as err:
-        raise CannotConnect(f"Unexpected error: {err}")
+        raise CannotConnect(f"Unexpected error: {err}") from err
 
     # Check if another device with the same name already exists
     if device_name:
@@ -96,7 +96,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         ) as response:
             if response.status != 200:
                 _LOGGER.warning("Failed to set HA URL on photoframe: HTTP %s", response.status)
-    except Exception as err:
+    except (TimeoutError, aiohttp.ClientError, OSError) as err:
         _LOGGER.warning("Failed to set HA URL on photoframe: %s", err)
 
     # Return info that you want to store in the config entry.

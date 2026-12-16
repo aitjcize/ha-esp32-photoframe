@@ -65,7 +65,10 @@ async def test_device_id_switch_refuses_another_frames_id(hass):
 def test_image_url_state_hides_the_token():
     from homeassistant.exceptions import ServiceValidationError
 
-    from custom_components.esp32_photoframe.text import mask_image_token, unmask_image_token
+    from custom_components.esp32_photoframe.text import (
+        mask_image_token,
+        unmask_image_token,
+    )
 
     url = "http://ha.local:8123/api/esp32_photoframe/image/s3cr3t-T0ken_x"
     masked = mask_image_token(url)

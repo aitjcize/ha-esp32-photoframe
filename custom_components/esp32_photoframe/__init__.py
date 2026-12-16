@@ -90,7 +90,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             try:
                 await coordinator._availability_check_task
             except Exception:
-                pass
+                _LOGGER.debug("Availability check ended with an error", exc_info=True)
 
     return unload_ok
 

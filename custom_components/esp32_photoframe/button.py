@@ -128,8 +128,8 @@ class PhotoFrameRotateButton(CoordinatorEntity, ButtonEntity):
                     )
         except aiohttp.ClientError as err:
             _LOGGER.error("Failed to trigger rotation (ClientError): %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to trigger rotation (unexpected error): %s", err, exc_info=True)
+        except Exception:
+            _LOGGER.exception("Failed to trigger rotation (unexpected error)")
 
 
 class PhotoFrameRefreshButton(CoordinatorEntity, ButtonEntity):
@@ -201,5 +201,5 @@ class PhotoFrameSleepButton(CoordinatorEntity, ButtonEntity):
                     )
         except aiohttp.ClientError as err:
             _LOGGER.error("Failed to trigger sleep (ClientError): %s", err)
-        except Exception as err:
-            _LOGGER.error("Failed to trigger sleep (unexpected error): %s", err, exc_info=True)
+        except Exception:
+            _LOGGER.exception("Failed to trigger sleep (unexpected error)")

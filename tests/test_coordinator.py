@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import aiohttp
@@ -310,9 +311,11 @@ async def test_availability_loop_survives_an_error(hass, config_entry, caplog):
             raise RuntimeError("clock broke")
         raise asyncio.CancelledError
 
-    with patch("custom_components.esp32_photoframe.coordinator.asyncio.sleep", fake_sleep):
-        with pytest.raises(asyncio.CancelledError):
-            await coordinator._availability_check_loop()
+    with (
+        patch("custom_components.esp32_photoframe.coordinator.asyncio.sleep", fake_sleep),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._availability_check_loop()
 
     # Backs off a minute after an unexpected error instead of spinning
     assert sleeps == [60.0, 60]
@@ -495,11 +498,13 @@ async def test_processing_write_errors(hass, frame, setup_frame, setup, message)
 
 
 async def test_processing_write_dropped_mid_request(hass, frame, setup_frame):
-    with patch.object(
-        frame, "_post_api_settings_processing", side_effect=aiohttp.ClientConnectionError()
+    with (
+        patch.object(
+            frame, "_post_api_settings_processing", side_effect=aiohttp.ClientConnectionError()
+        ),
+        pytest.raises(HomeAssistantError, match="Failed to update processing"),
     ):
-        with pytest.raises(HomeAssistantError, match="Failed to update processing"):
-            await setup_frame.async_set_processing_settings({"exposure": 1.7})
+        await setup_frame.async_set_processing_settings({"exposure": 1.7})
 
     assert setup_frame.data["processing_settings"]["exposure"] == 1.2
 
@@ -554,8 +559,7 @@ async def test_unreadable_saved_image_is_skipped(hass, config_entry, caplog):
 
 async def test_empty_saved_image_is_skipped(hass, config_entry):
     coordinator = PhotoFrameCoordinator(hass, config_entry)
-    with open(coordinator._image_cache_path, "wb"):
-        pass
+    await hass.async_add_executor_job(Path(coordinator._image_cache_path).write_bytes, b"")
 
     await coordinator.async_restore_cached_image()
 

@@ -1,6 +1,6 @@
 """Turning what a user types into the POSIX TZ rule the frame stores."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -25,7 +25,7 @@ from custom_components.esp32_photoframe.timezones import (
     validate_posix_rule,
 )
 
-JAN_2026 = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+JAN_2026 = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
 BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3"
 
 
@@ -129,7 +129,7 @@ def test_divergence_is_the_first_date_the_rule_gets_wrong():
 
 
 def test_divergence_checked_around_explicit_transitions():
-    change = int(datetime(2026, 3, 29, 1, tzinfo=timezone.utc).timestamp())
+    change = int(datetime(2026, 3, 29, 1, tzinfo=UTC).timestamp())
 
     assert _first_divergence(_rule_only_tzif(BERLIN), "CET-1", [change], JAN_2026) == "2026-03-29"
 
@@ -221,9 +221,11 @@ async def test_resolve_refuses_a_diverging_zone(hass):
 
 
 async def test_resolve_refuses_a_diverging_database_key(hass):
-    with patch.object(timezones, "posix_rule_from_tzif", return_value=("XYZ3", "2027-05-05")):
-        with pytest.raises(ValueError, match="Some/Zone.*2027-05-05"):
-            await async_resolve_timezone(hass, "Some/Zone")
+    with (
+        patch.object(timezones, "posix_rule_from_tzif", return_value=("XYZ3", "2027-05-05")),
+        pytest.raises(ValueError, match="Some/Zone.*2027-05-05"),
+    ):
+        await async_resolve_timezone(hass, "Some/Zone")
 
 
 async def test_remember_time_zone_name(hass):

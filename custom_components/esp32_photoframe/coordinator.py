@@ -496,12 +496,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 "sensor": sensor_data,
                 "processing_settings": self._last_processing_settings,
             }
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            OSError,
-            UpdateFailed,
-        ) as err:
+        except (TimeoutError, aiohttp.ClientError, OSError, UpdateFailed) as err:
             # Device is likely offline/asleep - use cached data instead of failing
             if self._last_battery_data or self._last_ota_data or self._last_sensor_data:
                 _LOGGER.debug("Device offline/asleep, using cached values: %s", err)
@@ -611,7 +606,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     raise UpdateFailed(f"HTTP {response.status}")
                 self._record_frame_address(response)
                 return await response.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
             raise UpdateFailed(f"Failed to fetch config: {err}")
 
     async def _fetch_battery(self) -> dict[str, Any]:
@@ -643,7 +638,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     _LOGGER.debug("Processing settings endpoint returned HTTP %s", response.status)
                     return {}
                 return await response.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
             _LOGGER.debug("Failed to fetch processing settings: %s", err)
             return {}
 
@@ -680,7 +675,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                         raise HomeAssistantError(
                             f"PhotoFrame rejected the processing settings: HTTP {response.status}"
                         )
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+            except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 raise HomeAssistantError(f"Failed to update processing settings: {err}") from err
 
             self._last_processing_settings = merged
@@ -726,7 +721,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 }
         # A connect to a sleeping frame can hang until the timeout, which is no
         # ClientError (#17)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
             _LOGGER.debug("Failed to fetch OTA status: %r", err)
             return {}
 
@@ -946,7 +941,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 f"{self.host}{API_BATTERY}", timeout=aiohttp.ClientTimeout(total=10)
             ):
                 return  # any answer, even an error status, means it's awake
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        except (TimeoutError, aiohttp.ClientError, OSError):
             pass
         if self._online_count == online_count:
             self._device_online = False
@@ -1187,13 +1182,13 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                         await self.async_request_refresh()
                         if self.available:
                             _LOGGER.info("Device is back online")
-                    except Exception as err:
-                        _LOGGER.debug("Availability check failed: %s", err)
+                    except Exception:
+                        _LOGGER.debug("Availability check failed", exc_info=True)
             except asyncio.CancelledError:
                 _LOGGER.debug("Availability check task cancelled")
                 break
-            except Exception as err:
-                _LOGGER.error("Error in availability check loop: %s", err)
+            except Exception:
+                _LOGGER.exception("Error in availability check loop")
                 # Wait before retrying to avoid tight loop on persistent errors
                 await asyncio.sleep(60)
 

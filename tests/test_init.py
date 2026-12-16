@@ -14,7 +14,10 @@ from custom_components.esp32_photoframe.const import (
     SERVICE_DISPLAY_IMAGE,
     SERVICE_ROTATE,
 )
-from custom_components.esp32_photoframe.coordinator import cached_image_path, frame_authorization
+from custom_components.esp32_photoframe.coordinator import (
+    cached_image_path,
+    frame_authorization,
+)
 
 from .conftest import DEVICE_ID
 

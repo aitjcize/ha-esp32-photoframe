@@ -60,8 +60,8 @@ async def async_register_services(hass: HomeAssistant, coordinator: PhotoFrameCo
                     _LOGGER.info("Successfully displayed image from %s", entity_id)
                 else:
                     _LOGGER.error("Failed to display image from %s", entity_id)
-            except Exception as err:
-                _LOGGER.error("Error getting image from %s: %s", entity_id, err)
+            except Exception:
+                _LOGGER.exception("Error getting image from %s", entity_id)
         else:
             _LOGGER.error("Entity %s is not a camera", entity_id)
 

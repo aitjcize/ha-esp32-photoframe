@@ -3,6 +3,7 @@
 import asyncio
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -168,8 +169,9 @@ async def test_unchanged_picture_keeps_the_timestamp(hass, frame, setup_frame):
 async def test_picture_saved_last_session_shows_while_the_frame_sleeps(
     hass, hass_client, frame, config_entry
 ):
-    with open(cached_image_path(hass, config_entry.entry_id), "wb") as fp:
-        fp.write(b"saved-image")
+    await hass.async_add_executor_job(
+        Path(cached_image_path(hass, config_entry.entry_id)).write_bytes, b"saved-image"
+    )
     frame.unreachable.add("*")
 
     assert await hass.config_entries.async_setup(config_entry.entry_id)

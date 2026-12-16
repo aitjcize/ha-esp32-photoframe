@@ -24,3 +24,8 @@ source = ["custom_components/esp32_photoframe"]
 fail_under = 97
 show_missing = true
 skip_covered = true
+
+[tool.ruff.lint]
+# Home Assistant declares an entity's _attr_* lists, and a view's URLs, as
+# class attributes
+ignore = ["RUF012"]

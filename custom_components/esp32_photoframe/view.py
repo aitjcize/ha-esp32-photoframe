@@ -88,7 +88,7 @@ def find_coordinator_by_device_id(
     Returns:
         Matching coordinator or None if not found
     """
-    for entry_id, coord in hass.data.get(DOMAIN, {}).items():
+    for coord in hass.data.get(DOMAIN, {}).values():
         # Get device ID from config entry
         coord_device_id = coord.entry.data.get("device_id")
         if coord_device_id == device_id:
@@ -209,8 +209,8 @@ class PhotoFrameImageView(HomeAssistantView):
             try:
                 image = await async_get_image(self.hass, media_entity_id)
                 return _image_response(image.content, image.content_type)
-            except Exception as err:
-                _LOGGER.error("Error getting image from camera %s: %s", media_entity_id, err)
+            except Exception:
+                _LOGGER.exception("Error getting image from camera %s", media_entity_id)
                 return web.Response(status=500, text="Error getting image")
 
         elif state.domain == "image":
@@ -246,8 +246,8 @@ class PhotoFrameImageView(HomeAssistantView):
                     return _image_response(
                         image_data, response.headers.get("Content-Type", "image/jpeg")
                     )
-            except Exception as err:
-                _LOGGER.error("Error getting image from entity %s: %s", media_entity_id, err)
+            except Exception:
+                _LOGGER.exception("Error getting image from entity %s", media_entity_id)
                 return web.Response(status=500, text="Error getting image")
 
         else:
@@ -278,7 +278,7 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 device_id = data.get("device_id")
                 device_name = _clip(data.get("device_name", "Unknown"))
                 state = data.get("state", "online")
-            except Exception as err:
+            except (ValueError, AttributeError) as err:
                 # Debug only, like everything a request without a frame's
                 # device_id causes: this endpoint needs no auth
                 _LOGGER.debug("Failed to parse JSON notification: %s", err)
@@ -363,8 +363,8 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 _LOGGER.info("Asking device %s to install the latest firmware", device_name)
                 reply["install_update"] = True
             return web.json_response(reply)
-        except Exception as err:
-            _LOGGER.debug("Error processing notification: %s", err)
+        except Exception:
+            _LOGGER.debug("Error processing notification", exc_info=True)
             return web.Response(status=400, text="Invalid notification")
 
 

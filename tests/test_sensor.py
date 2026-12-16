@@ -4,7 +4,9 @@ from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.core import State
-from pytest_homeassistant_custom_component.common import mock_restore_cache_with_extra_data
+from pytest_homeassistant_custom_component.common import (
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.esp32_photoframe.const import API_BATTERY
 

@@ -10,7 +10,7 @@ import re
 import struct
 import time
 import zoneinfo
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -635,7 +635,7 @@ def _first_divergence(data: bytes, rule: str, transitions: list[int], now: float
         if start <= transition < end:
             instants.update((transition - 1, transition))
     for instant in sorted(instants):
-        at = datetime.fromtimestamp(instant, timezone.utc)
+        at = datetime.fromtimestamp(instant, UTC)
         if at.astimezone(zone).utcoffset() != at.astimezone(only_rule).utcoffset():
             return at.date().isoformat()
     return None

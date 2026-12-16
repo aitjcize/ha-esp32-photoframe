@@ -31,7 +31,10 @@ from custom_components.esp32_photoframe.image_endpoint import (
     is_ha_image_url,
 )
 from custom_components.esp32_photoframe.switch import PhotoFrameUseHAImagesSwitch
-from custom_components.esp32_photoframe.view import PhotoFrameImageView, _is_local_request
+from custom_components.esp32_photoframe.view import (
+    PhotoFrameImageView,
+    _is_local_request,
+)
 
 HA_URL = "http://192.168.1.10:8123"
 LEGACY_URL = f"{HA_URL}{IMAGE_ENDPOINT_PATH}"
