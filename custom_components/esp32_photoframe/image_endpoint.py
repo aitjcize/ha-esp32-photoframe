@@ -67,6 +67,11 @@ def is_ha_image_url(url: str | None) -> bool:
     return path == IMAGE_ENDPOINT_PATH or path.startswith(f"{IMAGE_ENDPOINT_PATH}/")
 
 
+def ha_image_schedules(coordinator) -> list[str]:
+    """The ids of the frame's schedules on this integration's image view."""
+    return [s.get("id") for s in coordinator.schedules or [] if is_ha_image_url(s.get("url"))]
+
+
 @callback
 def async_track_image_url(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
     """Keep a frame that uses HA images on its own token URL.
@@ -79,13 +84,16 @@ def async_track_image_url(hass: HomeAssistant, entry: ConfigEntry, coordinator) 
     """
     in_flight = False
 
-    async def _async_push(url: str) -> None:
+    async def _async_push(moves: list[tuple[str, list[str] | None]]) -> None:
         nonlocal in_flight
         try:
-            await coordinator.async_set_config({"image_url": url})
-            _LOGGER.info("Sent %s its new Home Assistant image URL", entry.title)
-        except HomeAssistantError as err:
-            _LOGGER.warning("Could not update the image URL of %s: %s", entry.title, err)
+            # Each on its own: one refused URL doesn't hold back the others
+            for url, ids in moves:
+                try:
+                    await coordinator.async_set_config({"image_url": url}, *([ids] if ids else []))
+                    _LOGGER.info("Sent %s its new Home Assistant image URL", entry.title)
+                except HomeAssistantError as err:
+                    _LOGGER.warning("Could not update the image URL of %s: %s", entry.title, err)
         finally:
             in_flight = False
 
@@ -95,14 +103,25 @@ def async_track_image_url(hass: HomeAssistant, entry: ConfigEntry, coordinator) 
         if in_flight or not entry.options.get("use_ha_images"):
             return
         config = (coordinator.data or {}).get("config") or {}
-        current = config.get("image_url")
-        # Only ever replace a URL this integration set; a frame whose user
-        # pointed it somewhere else keeps that URL
-        if not is_ha_image_url(current) or _url_path(current) == _token_path(entry):
+        # Each schedule on its own URL; a frame without schedules has one
+        if coordinator.schedules is not None:
+            urls = [(s.get("url"), [s.get("id")]) for s in coordinator.schedules]
+        else:
+            urls = [(config.get("image_url"), None)]
+        moves: dict[str, list[str] | None] = {}
+        for url, ids in urls:
+            # Only ever replace a URL this integration set; a frame whose user
+            # pointed it somewhere else keeps that URL
+            if not is_ha_image_url(url) or _url_path(url) == _token_path(entry):
+                continue
+            new = urlunsplit(urlsplit(url)._replace(path=_token_path(entry), query="", fragment=""))
+            moves[new] = None if ids is None else (moves.get(new) or []) + ids
+        if not moves:
             return
-        url = urlunsplit(urlsplit(current)._replace(path=_token_path(entry), query="", fragment=""))
         in_flight = True
-        entry.async_create_background_task(hass, _async_push(url), f"{entry.entry_id}_image_url")
+        entry.async_create_background_task(
+            hass, _async_push(list(moves.items())), f"{entry.entry_id}_image_url"
+        )
 
     entry.async_on_unload(coordinator.async_add_listener(_async_check))
     _async_check()

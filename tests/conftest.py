@@ -9,6 +9,7 @@ real frame.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from http import HTTPStatus
 from unittest.mock import PropertyMock, patch
@@ -105,6 +106,10 @@ class FakeFrame:
         self.body: dict[tuple[str, str], str] = {}
         # Config keys the frame refuses (HTTP 400), with its message
         self.reject: dict[str, str] = {}
+        # Cron rules the frame refuses inside a rotate_schedules write
+        self.bad_rules: set[str] = set()
+        # Seconds each next PATCH takes to answer, oldest first
+        self.patch_delays: list[float] = []
         # Paths that fail as if the frame were off the network ("*" for all)
         self.unreachable: set[str] = set()
         # Paths whose connect hangs until the client's timeout ("*" for all)
@@ -127,6 +132,8 @@ class FakeFrame:
         method = method.lower()
         path = url.path
         self.requests.append((method, path, data))
+        if method == "patch" and self.patch_delays:
+            await asyncio.sleep(self.patch_delays.pop(0))
         if "*" in self.unreachable or path in self.unreachable:
             return AiohttpClientMockResponse(
                 method, url, exc=aiohttp.ClientConnectionError("frame is asleep")
@@ -150,8 +157,35 @@ class FakeFrame:
         rejected = [key for key in data if key in self.reject]
         if rejected:
             return self._reply(method, url, status=400, json={"message": self.reject[rejected[0]]})
-        self.config.update(data)
+        if any(r in self.bad_rules for s in data.get("rotate_schedules", []) for r in s["cron"]):
+            return self._reply(method, url, status=400, json={"message": "invalid cron rule"})
+        if "rotate_schedules" in self.config:
+            self._apply_schedules(data)
+        else:
+            self.config.update(data)
         return self._reply(method, url, json={"status": "success"})
+
+    _OLDER_KEYS = {"rotation_mode": "source", "image_url": "url", "rotate_cron": "cron"}
+
+    def _apply_schedules(self, data):
+        """A write as firmware with rotate_schedules (#180) applies it."""
+        schedules = self.config["rotate_schedules"]
+        if "rotate_schedules" in data:
+            # The whole set; fields an entry leaves out keep the frame's value
+            by_id = {s["id"]: s for s in schedules}
+            schedules = [{**by_id.get(s["id"], {}), **s} for s in data["rotate_schedules"]]
+        else:
+            # The older keys alone set every schedule
+            older = {self._OLDER_KEYS[k]: v for k, v in data.items() if k in self._OLDER_KEYS}
+            schedules = [{**s, **older} for s in schedules]
+        self.config.update(
+            {k: v for k, v in data.items() if k not in self._OLDER_KEYS and k != "rotate_schedules"}
+        )
+        self.config["rotate_schedules"] = schedules
+        self.config["rotation_mode"] = schedules[0]["source"]
+        self.config["image_url"] = schedules[0]["url"]
+        self.config["access_token"] = schedules[0]["access_token"]
+        self.config["rotate_cron"] = [rule for s in schedules for rule in s["cron"]]
 
     def _post_api_config(self, method, url, data):
         self.config.update(data)

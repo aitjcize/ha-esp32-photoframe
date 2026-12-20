@@ -113,7 +113,9 @@ class PhotoFrameRotationScheduleText(PendingConfigEntityMixin, CoordinatorEntity
 
     def _rules(self) -> list[str]:
         config = self.coordinator.data.get("config", {})
-        rules = config.get("rotate_cron") or []
+        schedules = self.coordinator.schedules
+        # With schedules, this edits the first one: the others keep their own
+        rules = (schedules[0].get("cron") if schedules else config.get("rotate_cron")) or []
         if isinstance(rules, str):
             rules = [rules]
         return [str(r).strip() for r in rules if str(r).strip()]
@@ -142,6 +144,16 @@ class PhotoFrameRotationScheduleText(PendingConfigEntityMixin, CoordinatorEntity
         attrs = dict(super().extra_state_attributes or {})
         attrs["rules"] = self._rules()
         attrs["truncated"] = self._truncated()
+        if self.coordinator.schedules is not None:
+            attrs["schedules"] = [
+                {
+                    "id": sched.get("id"),
+                    "cron": sched.get("cron") or [],
+                    "source": sched.get("source", "storage"),
+                    "url": mask_image_token(sched.get("url") or ""),
+                }
+                for sched in self.coordinator.schedules
+            ]
         return attrs
 
     async def async_set_value(self, value: str) -> None:

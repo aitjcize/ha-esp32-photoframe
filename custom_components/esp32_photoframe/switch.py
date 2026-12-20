@@ -19,7 +19,7 @@ from .coordinator import (
     ProcessingSettingEntityMixin,
 )
 from .dynamic_entities import async_setup_firmware_gated_entities
-from .image_endpoint import ha_image_url, is_ha_image_url
+from .image_endpoint import ha_image_schedules, ha_image_url, is_ha_image_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,9 +191,13 @@ class PhotoFrameUseHAImagesSwitch(CoordinatorEntity, SwitchEntity):
         """Enable HA image serving."""
         new_options = dict(self._entry.options)
         new_options["use_ha_images"] = True
-        # Remember the frame's own image URL so turning this off restores it
+        # Schedules already on HA images, else the first (the frame's only
+        # URL on firmware without schedules)
+        ids = ha_image_schedules(self.coordinator)
+        # Remember the frame's own image URL so turning this off restores it;
+        # schedules already on HA images keep the one saved then
         current = self._frame_config("image_url")
-        if not is_ha_image_url(current):
+        if not ids and not is_ha_image_url(current):
             new_options[CONF_PREVIOUS_IMAGE_URL] = current
         self._hass.config_entries.async_update_entry(self._entry, options=new_options)
         self.async_write_ha_state()
@@ -202,7 +206,7 @@ class PhotoFrameUseHAImagesSwitch(CoordinatorEntity, SwitchEntity):
         # frame's own Home Assistant URL setting: the one saved at setup may
         # be out of date
         image_url = ha_image_url(self._hass, self._entry, self._frame_config("ha_url"))
-        await self.coordinator.async_set_config({"image_url": image_url})
+        await self.coordinator.async_set_config({"image_url": image_url}, *([ids] if ids else []))
         _LOGGER.info("Configured %s to use HA images", self._entry.title)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -215,7 +219,12 @@ class PhotoFrameUseHAImagesSwitch(CoordinatorEntity, SwitchEntity):
 
         # Home Assistant no longer serves this frame, so leaving its URL on the
         # image view would only fail every fetch
-        if is_ha_image_url(self._frame_config("image_url")):
+        ids = ha_image_schedules(self.coordinator)
+        if ids:
+            await self.coordinator.async_set_config({"image_url": previous}, ids)
+        elif self.coordinator.schedules is None and is_ha_image_url(
+            self._frame_config("image_url")
+        ):
             await self.coordinator.async_set_config({"image_url": previous})
         _LOGGER.info("Disabled HA image serving for %s", self._entry.title)
 

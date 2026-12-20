@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import ipaddress
 import logging
 import os
@@ -32,6 +33,7 @@ from .const import (
     API_SENSOR,
     API_SYSTEM_INFO,
     DOMAIN,
+    SCHEDULE_FIELDS,
 )
 from .utils import normalize_firmware_version
 
@@ -47,6 +49,66 @@ _ASLEEP_CHECK_DELAY = 5.0
 _UNCACHED_CONFIG_KEYS = frozenset(
     {"access_token", "http_header_value", "openai_api_key", "google_api_key"}
 )
+
+
+def _without_secrets(config: dict[str, Any]) -> dict[str, Any]:
+    """The config without its secrets, the schedules' own included."""
+    out = {k: v for k, v in config.items() if k not in _UNCACHED_CONFIG_KEYS}
+    if isinstance(out.get("rotate_schedules"), list):
+        out["rotate_schedules"] = [
+            (
+                {k: v for k, v in s.items() if k not in _UNCACHED_CONFIG_KEYS}
+                if isinstance(s, dict)
+                else s
+            )
+            for s in out["rotate_schedules"]
+        ]
+    return out
+
+
+def _schedule_list(value: Any) -> list[dict[str, Any]] | None:
+    """A rotate_schedules value, or None when it isn't one."""
+    if isinstance(value, list) and value and all(isinstance(s, dict) for s in value):
+        return value
+    return None
+
+
+def _merge_schedules(
+    base: list[dict[str, Any]], changes: list[dict[str, Any]], whole: bool = False
+) -> list[dict[str, Any]]:
+    """Schedules with per-id changes applied, as the frame merges a write.
+
+    whole: changes is a whole rotate_schedules write and so the new set;
+    otherwise base is the set and changes only touch the ids they name.
+    """
+    if whole:
+        by_id = {s.get("id"): s for s in base}
+        return [{**by_id.get(c.get("id"), {}), **c} for c in changes]
+    by_id = {c.get("id"): c for c in changes if isinstance(c, dict)}
+    return [{**s, **by_id.get(s.get("id"), {})} for s in base]
+
+
+def _older_keys(schedules: list[dict[str, Any]]) -> dict[str, Any]:
+    """The device-wide keys as the frame reports them: the first schedule's."""
+    first = schedules[0]
+    return {
+        "rotation_mode": first.get("source", "storage"),
+        "image_url": first.get("url", ""),
+        "rotate_cron": [rule for s in schedules for rule in s.get("cron") or []],
+    }
+
+
+def _apply_config(config: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Apply a written config to a copy of the frame's, as the frame does."""
+    written = _schedule_list(changes.get("rotate_schedules"))
+    current = _schedule_list(config.get("rotate_schedules"))
+    if written is None or current is None:
+        config.update(changes)
+        return
+    # Next to rotate_schedules the frame ignores the older keys
+    config.update({k: v for k, v in changes.items() if k not in SCHEDULE_FIELDS})
+    config["rotate_schedules"] = _merge_schedules(current, written, whole=True)
+    config.update(_older_keys(config["rotate_schedules"]))
 
 
 def cached_image_path(hass: HomeAssistant, entry_id: str) -> str:
@@ -264,7 +326,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         # Pending config changes to push to device when it next wakes up
         pending = entry.data.get("pending_config_changes", {})
         self._pending_config_changes: dict[str, Any] = (
-            dict(pending) if isinstance(pending, dict) else {}
+            copy.deepcopy(pending) if isinstance(pending, dict) else {}
         )
 
         # A firmware install asked for while the frame slept, handed to it in
@@ -275,6 +337,9 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         # Set when the queued install was just handed over, until the update
         # entity picks it up to follow the install
         self._firmware_install_handed_over: bool = False
+
+        # One config push at a time: a schedule write lists every schedule
+        self._push_lock = asyncio.Lock()
 
         # Device message from the most recent semantic (HTTP 400) rejection,
         # consumed by async_set_config to surface the error to the user
@@ -848,13 +913,21 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
     def _get_effective_config(self) -> dict[str, Any]:
         """Return effective config: last known device config merged with pending changes."""
-        return {**self._last_config_data, **self._pending_config_changes}
+        effective = {**self._last_config_data, **self._pending_config_changes}
+        # Pending schedule changes are per id, over the frame's schedules
+        changes = self._pending_config_changes.get("rotate_schedules")
+        current = _schedule_list(self._last_config_data.get("rotate_schedules"))
+        if isinstance(changes, list) and current is not None:
+            effective["rotate_schedules"] = _merge_schedules(current, changes)
+            effective.update(_older_keys(effective["rotate_schedules"]))
+        return effective
 
     def _save_pending_config(self) -> None:
         """Persist pending config changes to config entry data."""
         new_data = {
             **self.entry.data,
-            "pending_config_changes": dict(self._pending_config_changes),
+            # Deep: Home Assistant skips the save when the data compares equal
+            "pending_config_changes": copy.deepcopy(self._pending_config_changes),
         }
         self.hass.config_entries.async_update_entry(self.entry, data=new_data)
 
@@ -891,7 +964,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         """
         # Secrets the frame reports and the integration never uses stay out
         # of the config entry, and so out of .storage and every backup
-        cached = {k: v for k, v in self._last_config_data.items() if k not in _UNCACHED_CONFIG_KEYS}
+        cached = _without_secrets(self._last_config_data)
         if self.entry.data.get("cached_config") == cached:
             return
         new_data = {**self.entry.data, "cached_config": cached}
@@ -916,6 +989,10 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
     def is_key_pending(self, key: str) -> bool:
         """Return True if the given config key has an unpushed pending change."""
+        if key in SCHEDULE_FIELDS:
+            changes = self._pending_config_changes.get("rotate_schedules") or []
+            if any(SCHEDULE_FIELDS[key] in c for c in changes if isinstance(c, dict)):
+                return True
         return key in self._pending_config_changes
 
     @property
@@ -1013,6 +1090,85 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             pass
         return ""
 
+    def _drop_schedule_change(self, schedule_id: Any, field: str, value: Any) -> None:
+        """Clear one pending schedule field change, unless it changed since."""
+        changes = []
+        for change in self._pending_config_changes.get("rotate_schedules") or []:
+            if not isinstance(change, dict):
+                continue
+            if change.get("id") == schedule_id and change.get(field) == value:
+                change = {k: v for k, v in change.items() if k != field}
+            if set(change) - {"id"}:
+                changes.append(change)
+        if changes:
+            self._pending_config_changes["rotate_schedules"] = changes
+        else:
+            self._pending_config_changes.pop("rotate_schedules", None)
+
+    def _clear_pushed(self, pushed: dict[str, Any]) -> None:
+        """Clear the pushed changes, keeping any made while the push ran."""
+        for key, value in pushed.items():
+            if key == "rotate_schedules":
+                for change in value:
+                    for field, field_value in change.items():
+                        if field != "id":
+                            self._drop_schedule_change(change.get("id"), field, field_value)
+            elif self._pending_config_changes.get(key) == value:
+                self._pending_config_changes.pop(key)
+
+    async def _push_schedule_changes_individually(self) -> None:
+        """Retry each pending schedule field change as its own write.
+
+        One bad change (e.g. a cron rule) then drops only itself.
+        """
+        changes = [
+            (c.get("id"), field, value)
+            for c in self._pending_config_changes.get("rotate_schedules") or []
+            if isinstance(c, dict)
+            for field, value in c.items()
+            if field != "id"
+        ]
+        for schedule_id, field, value in changes:
+            current = _schedule_list(self._last_config_data.get("rotate_schedules")) or []
+            if schedule_id not in [s.get("id") for s in current]:
+                self._drop_schedule_change(schedule_id, field, value)
+                continue
+            body = {
+                "rotate_schedules": [
+                    {
+                        "id": s.get("id"),
+                        "cron": list(s.get("cron") or []),
+                        **({field: value} if s.get("id") == schedule_id else {}),
+                    }
+                    for s in current
+                ]
+            }
+            async with self.session.patch(
+                f"{self.host}{API_CONFIG}",
+                json=body,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status == 200:
+                    _apply_config(self._last_config_data, body)
+                    self._drop_schedule_change(schedule_id, field, value)
+                elif response.status == 400:
+                    msg = await self._response_message(response)
+                    self._last_rejection = msg or f"invalid {field} for schedule {schedule_id}"
+                    self._drop_schedule_change(schedule_id, field, value)
+                    _LOGGER.error(
+                        "Device rejected schedule %s %s (%s); discarding the change",
+                        schedule_id,
+                        field,
+                        self._last_rejection,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Failed to push schedule %s %s: HTTP %s; will retry later",
+                        schedule_id,
+                        field,
+                        response.status,
+                    )
+
     async def _push_config_keys_individually(self, config: dict[str, Any]) -> None:
         """Retry a rejected batch one key at a time, discarding rejected keys.
 
@@ -1026,13 +1182,16 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             if key not in self._pending_config_changes:
                 continue
             try:
+                if key == "rotate_schedules":
+                    await self._push_schedule_changes_individually()
+                    continue
                 async with self.session.patch(
                     f"{self.host}{API_CONFIG}",
                     json={key: value},
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as response:
                     if response.status == 200:
-                        self._last_config_data[key] = value
+                        _apply_config(self._last_config_data, {key: value})
                         self._pending_config_changes.pop(key, None)
                     elif response.status == 400:
                         msg = await self._response_message(response)
@@ -1060,10 +1219,30 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
     async def async_push_pending_config(self) -> bool:
         """Push all pending config changes to device via PATCH /api/config."""
+        async with self._push_lock:
+            return await self._async_push_pending_config()
+
+    async def _async_push_pending_config(self) -> bool:
+        queued = self._pending_config_changes
+        cached_schedules = _schedule_list(self._last_config_data.get("rotate_schedules"))
+        if "rotate_schedules" in queued or (
+            cached_schedules is not None and any(k in queued for k in SCHEDULE_FIELDS)
+        ):
+            # A schedule write lists every schedule: build it on the frame's
+            # current ones, not on a cached copy
+            try:
+                if fresh := await self._fetch_config():
+                    self._last_config_data = fresh
+                    self._save_cached_config()
+            except UpdateFailed as err:
+                _LOGGER.debug("Frame config unreadable, schedule changes stay pending: %s", err)
+                return False
+        self._fold_schedule_changes()
         if not self._pending_config_changes:
             return True
 
-        config_to_push = dict(self._pending_config_changes)
+        pending = copy.deepcopy(self._pending_config_changes)
+        config_to_push = self._config_to_push()
         _LOGGER.info("Pushing %d pending config change(s) to device", len(config_to_push))
         try:
             async with self.session.patch(
@@ -1086,8 +1265,8 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     _LOGGER.warning("Failed to push pending config: HTTP %s", response.status)
                     return False
                 # Merge pushed values into last-known config so effective config stays correct
-                self._last_config_data.update(config_to_push)
-                self._pending_config_changes.clear()
+                _apply_config(self._last_config_data, config_to_push)
+                self._clear_pushed(pending)
                 self._save_pending_config()
                 # Notify entities so they clear the pending indicator
                 self.async_update_listeners()
@@ -1101,15 +1280,92 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Failed to push pending config to device: %s", err)
             return False
 
-    async def async_set_config(self, config: dict[str, Any]) -> bool:
+    @property
+    def schedules(self) -> list[dict[str, Any]] | None:
+        """The frame's rotate_schedules, or None on firmware without them."""
+        return _schedule_list(self._get_effective_config().get("rotate_schedules"))
+
+    def _schedule_change(
+        self, config: dict[str, Any], schedule_ids: list[str] | None
+    ) -> dict[str, Any]:
+        """A change with its older device-wide keys moved onto schedules.
+
+        Alone they would set every schedule: on a frame with rotate_schedules
+        they change the given schedules (the first by default) instead, kept
+        as per-id changes on top of those already pending.
+        """
+        schedules = self.schedules
+        fields = {k: v for k, v in config.items() if k in SCHEDULE_FIELDS}
+        if schedules is None or not fields:
+            return config
+        known = [s.get("id") for s in schedules]
+        ids = [i for i in schedule_ids or known[:1] if i in known]
+        pending = {
+            c.get("id"): dict(c)
+            for c in self._pending_config_changes.get("rotate_schedules") or []
+            if isinstance(c, dict)
+        }
+        for schedule_id in ids:
+            change = pending.setdefault(schedule_id, {"id": schedule_id})
+            for key, value in fields.items():
+                if key == "rotation_mode" and value == "sdcard":
+                    value = "storage"
+                change[SCHEDULE_FIELDS[key]] = list(value) if key == "rotate_cron" else value
+        out = {k: v for k, v in config.items() if k not in fields}
+        if pending:
+            out["rotate_schedules"] = list(pending.values())
+        return out
+
+    def _fold_schedule_changes(self) -> None:
+        """Fit pending changes to the schedules the frame now reports.
+
+        Older keys queued before the frame had schedules go to the first one;
+        schedule changes for a frame that no longer has schedules are dropped.
+        """
+        pending = self._pending_config_changes
+        has_schedules = _schedule_list(self._last_config_data.get("rotate_schedules")) is not None
+        if not has_schedules and "rotate_schedules" in pending:
+            _LOGGER.warning("Frame no longer has rotate_schedules; dropping its schedule changes")
+            pending.pop("rotate_schedules")
+        elif has_schedules and any(k in pending for k in SCHEDULE_FIELDS):
+            older = {k: pending.pop(k) for k in list(pending) if k in SCHEDULE_FIELDS}
+            pending.update(self._schedule_change(older, None))
+        else:
+            return
+        self._save_pending_config()
+
+    def _config_to_push(self) -> dict[str, Any]:
+        """The pending changes as a PATCH body.
+
+        rotate_schedules lists every schedule the frame has now, each with its
+        id, cron and pending changes; the frame keeps the fields left out, so
+        no token is sent.
+        """
+        config = dict(self._pending_config_changes)
+        changes = config.get("rotate_schedules")
+        current = _schedule_list(self._last_config_data.get("rotate_schedules"))
+        if isinstance(changes, list) and current is not None:
+            base = [{"id": s.get("id"), "cron": list(s.get("cron") or [])} for s in current]
+            config["rotate_schedules"] = _merge_schedules(base, changes)
+        return config
+
+    async def async_set_config(
+        self, config: dict[str, Any], schedule_ids: list[str] | None = None
+    ) -> bool:
         """Cache a config change and push to device if it is currently available.
 
         Changes are always persisted so they are delivered on the next device
-        wake-up even if the device is currently in deep sleep.
+        wake-up even if the device is currently in deep sleep. On a frame with
+        rotate_schedules, rotation_mode, image_url and rotate_cron change the
+        schedules named by schedule_ids, the first by default.
         """
+        # Older keys queued before, onto their schedule first, so this edit wins
+        self._fold_schedule_changes()
+        config = self._schedule_change(config, schedule_ids)
         # Optimistic update: reflect the change immediately in both caches
+        # (schedule changes show through the effective config)
         self._pending_config_changes.update(config)
-        self._last_config_data.update(config)
+        self._last_config_data.update({k: v for k, v in config.items() if k != "rotate_schedules"})
 
         # Persist pending changes so they survive HA restarts
         self._save_pending_config()

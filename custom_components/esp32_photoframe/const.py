@@ -33,3 +33,6 @@ CONF_IMAGE_TOKEN = "image_token"
 # and the frame's own image URL from before "Use HA images" was turned on
 CONF_IMAGE_LOCAL_ONLY = "image_local_only"
 CONF_PREVIOUS_IMAGE_URL = "previous_image_url"
+
+# The older device-wide keys a frame with rotate_schedules keeps per schedule
+SCHEDULE_FIELDS = {"rotation_mode": "source", "image_url": "url", "rotate_cron": "cron"}

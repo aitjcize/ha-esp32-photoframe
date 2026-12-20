@@ -165,6 +165,8 @@ def test_is_ha_image_url():
 class FakeCoordinator:
     """Just the coordinator surface the URL tracking and the switch use."""
 
+    schedules = None  # firmware without rotate_schedules
+
     def __init__(self, image_url):
         self.data = {"config": {"image_url": image_url}}
         self._listeners = []
