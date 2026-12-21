@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.15.0
+
+### Changed
+
+- **Frames with a source per rotation schedule (esp32-photoframe#180).**
+  Frame firmware v2.26.0 keeps the image source, URL, token and header
+  per rotation schedule. On such a frame, Rotation mode, Image URL and
+  Rotation schedule now change the first schedule only, instead of
+  setting every schedule at once; Use HA images and the token URL
+  follow the schedules that show HA images. A schedule change the frame
+  refuses (a bad cron rule, say) no longer takes the other changes
+  queued with it down too. Frames on older firmware work as before.
+
 ## v2.14.4
 
 ### Fixed
