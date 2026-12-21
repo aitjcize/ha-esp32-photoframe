@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import CONF_CHIME_ENTITY, DOMAIN
 from .coordinator import (
     PendingConfigEntityMixin,
     PhotoFrameCoordinator,
@@ -35,6 +35,7 @@ async def async_setup_entry(
         PhotoFrameToneModeSelect(coordinator, entry),
         PhotoFrameColorMethodSelect(coordinator, entry),
         PhotoFrameRotateEnabledSensorSelect(coordinator, entry, hass),
+        PhotoFrameChimeEntitySelect(coordinator, entry, hass),
     ]
 
     async_add_entities(entities)
@@ -261,20 +262,18 @@ class PhotoFrameColorMethodSelect(PhotoFrameProcessingSelect):
     _default = "rgb"
 
 
-class PhotoFrameRotateEnabledSensorSelect(CoordinatorEntity, SelectEntity):
-    """Binary sensor that gates auto-rotation on each wake.
+class _HelperEntitySelect(CoordinatorEntity, SelectEntity):
+    """Picks a Home Assistant entity whose state the integration follows.
 
-    When the frame checks in on wake, HA reports the selected sensor's state;
-    if it is off the device skips the rotation (and the e-paper refresh) and
-    goes back to sleep until the next scheduled wake — e.g. only rotate when
-    someone is home. Pick "None" to always rotate. For richer conditions,
-    create a Template binary-sensor helper and select it here. This is HA-side
-    logic, stored in the config entry options and never sent to the device.
+    The choice is HA-side logic, stored in the config entry options and never
+    sent to the device. "None" clears it.
     """
 
     _attr_has_entity_name = True
-    _attr_icon = "mdi:motion-sensor"
     _attr_available = True  # Always editable, even when device is offline
+    _option_key: str
+    _domains: tuple[str, ...]
+    _unique_suffix: str
 
     def __init__(
         self,
@@ -284,38 +283,71 @@ class PhotoFrameRotateEnabledSensorSelect(CoordinatorEntity, SelectEntity):
     ) -> None:
         """Initialize the select."""
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_rotate_enabled_sensor"
-        self._attr_name = "Auto rotate enabled sensor"
+        self._attr_unique_id = f"{entry.entry_id}_{self._unique_suffix}"
         self._attr_device_info = coordinator.device_info
         self._hass = hass
         self._entry = entry
 
     @property
     def options(self) -> list[str]:
-        """Return available binary_sensor entities."""
+        """Return the entities of the allowed domains."""
         from homeassistant.helpers import entity_registry as er
 
         entity_reg = er.async_get(self._hass)
-        sensors = {
+        entities = {
             entity.entity_id
             for entity in entity_reg.entities.values()
-            if entity.domain == "binary_sensor"
+            if entity.domain in self._domains
         }
-        for state in self._hass.states.async_all("binary_sensor"):
-            sensors.add(state.entity_id)
-        return ["None"] + sorted(sensors)
+        for domain in self._domains:
+            for state in self._hass.states.async_all(domain):
+                entities.add(state.entity_id)
+        return ["None"] + sorted(entities)
 
     @property
     def current_option(self) -> str | None:
-        """Return the currently selected gating sensor."""
-        return self._entry.options.get("rotate_sensor") or "None"
+        """Return the currently selected entity."""
+        return self._entry.options.get(self._option_key) or "None"
 
     async def async_select_option(self, option: str) -> None:
-        """Set the gating sensor."""
+        """Set the entity."""
         new_options = dict(self._entry.options)
-        new_options["rotate_sensor"] = option if option != "None" else ""
+        new_options[self._option_key] = option if option != "None" else ""
         self._hass.config_entries.async_update_entry(self._entry, options=new_options)
         self.async_write_ha_state()
+
+
+class PhotoFrameRotateEnabledSensorSelect(_HelperEntitySelect):
+    """Binary sensor that gates auto-rotation on each wake.
+
+    When the frame checks in on wake, HA reports the selected sensor's state;
+    if it is off the device skips the rotation (and the e-paper refresh) and
+    goes back to sleep until the next scheduled wake — e.g. only rotate when
+    someone is home. Pick "None" to always rotate. For richer conditions,
+    create a Template binary-sensor helper and select it here.
+    """
+
+    _attr_icon = "mdi:motion-sensor"
+    _attr_name = "Auto rotate enabled sensor"
+    _option_key = "rotate_sensor"
+    _domains = ("binary_sensor",)
+    _unique_suffix = "rotate_enabled_sensor"
+
+
+class PhotoFrameChimeEntitySelect(_HelperEntitySelect):
+    """Input boolean or binary sensor that asks the frame to chime.
+
+    While it is on, a new Home Assistant image comes with a request to play
+    the frame's chime once the refresh is done (firmware with a speaker
+    support only; others ignore it). Pick "None" to never chime. Quiet hours
+    and such belong in the entity, e.g. a Template binary-sensor helper.
+    """
+
+    _attr_icon = "mdi:bell-ring-outline"
+    _attr_name = "Chime sensor"
+    _option_key = CONF_CHIME_ENTITY
+    _domains = ("binary_sensor", "input_boolean")
+    _unique_suffix = "chime_entity"
 
 
 class PhotoFrameIpModeSelect(PendingConfigEntityMixin, CoordinatorEntity, SelectEntity):

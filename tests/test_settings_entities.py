@@ -452,6 +452,28 @@ async def test_rotate_sensor_lists_binary_sensors(hass, config_entry, setup_fram
     assert config_entry.options["rotate_sensor"] == ""
 
 
+async def test_chime_entity_lists_booleans_and_binary_sensors(hass, config_entry, setup_frame):
+    hass.states.async_set("binary_sensor.awake_hours", "on")
+    hass.states.async_set("input_boolean.chime", "off")
+    hass.states.async_set("switch.lamp", "off")  # not offered
+    setup_frame.async_update_listeners()
+
+    entity_id = "select.frame_chime_sensor"
+    assert hass.states.get(entity_id).state == "None"
+    assert hass.states.get(entity_id).attributes["options"] == [
+        "None",
+        "binary_sensor.awake_hours",
+        "input_boolean.chime",
+    ]
+
+    await _call(hass, "select", "select_option", entity_id, option="input_boolean.chime")
+    assert config_entry.options["chime_entity"] == "input_boolean.chime"
+    assert hass.states.get(entity_id).state == "input_boolean.chime"
+
+    await _call(hass, "select", "select_option", entity_id, option="None")
+    assert config_entry.options["chime_entity"] == ""
+
+
 # --- Image processing settings ----------------------------------------------
 
 

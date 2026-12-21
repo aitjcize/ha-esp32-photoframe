@@ -17,7 +17,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.network import is_cloud_connection
 from homeassistant.util import network as network_util
 
-from .const import CONF_IMAGE_LOCAL_ONLY, CONF_IMAGE_TOKEN, DOMAIN, IMAGE_ENDPOINT_PATH
+from .const import (
+    CHIME_HEADER,
+    CONF_CHIME_ENTITY,
+    CONF_IMAGE_LOCAL_ONLY,
+    CONF_IMAGE_TOKEN,
+    DOMAIN,
+    IMAGE_ENDPOINT_PATH,
+)
 from .coordinator import PhotoFrameCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,13 +67,18 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 
 def _image_response(
-    body: bytes, content_type: str | None, if_none_match: str | None = None
+    body: bytes,
+    content_type: str | None,
+    if_none_match: str | None = None,
+    chime: bool = False,
 ) -> web.Response:
     """An image response, typed only as an image and never sniffed.
 
     It carries an ETag; a request whose If-None-Match already names this
     image gets a 304 without it, and the frame skips the e-paper refresh
-    (and its battery cost).
+    (and its battery cost). With chime, a new image asks the frame to play
+    its chime once the refresh is done; a 304 never does, since nothing new
+    is shown, and the chime is not part of the ETag.
     """
     etag = image_etag(body)
     if etag_matches(if_none_match, etag):
@@ -74,15 +86,10 @@ def _image_response(
     content_type = (content_type or "").split(";", 1)[0].strip().lower()
     if content_type not in _IMAGE_TYPES:
         content_type = "application/octet-stream"
-    return web.Response(
-        body=body,
-        content_type=content_type,
-        headers={
-            **_NO_CACHE_HEADERS,
-            "ETag": etag,
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {**_NO_CACHE_HEADERS, "ETag": etag, "X-Content-Type-Options": "nosniff"}
+    if chime:
+        headers[CHIME_HEADER] = "1"
+    return web.Response(body=body, content_type=content_type, headers=headers)
 
 
 def _clip(value: object, limit: int = 64) -> str:
@@ -108,6 +115,24 @@ def should_rotate(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
         _LOGGER.warning("Rotation-gate sensor %s unavailable; allowing rotation", entity_id)
         return True
+    return state.state == "on"
+
+
+def should_chime(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Return whether the frame should chime after showing a new image.
+
+    Follows the entity picked in "Chime sensor" (an input_boolean or a
+    binary_sensor). Unlike the rotation gate this fails quiet: no entity, or
+    one that is missing, unavailable or unknown, means no chime, so a broken
+    setup never makes the frame sound at night.
+    """
+    entity_id = (entry.options.get(CONF_CHIME_ENTITY) or "").strip()
+    if not entity_id:
+        return False
+    state = hass.states.get(entity_id)
+    if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        _LOGGER.info("Chime sensor %s unavailable; not chiming", entity_id)
+        return False
     return state.state == "on"
 
 
@@ -244,7 +269,10 @@ class PhotoFrameImageView(HomeAssistantView):
             try:
                 image = await async_get_image(self.hass, media_entity_id)
                 return _image_response(
-                    image.content, image.content_type, request.headers.get("If-None-Match")
+                    image.content,
+                    image.content_type,
+                    request.headers.get("If-None-Match"),
+                    should_chime(self.hass, entry),
                 )
             except Exception:
                 _LOGGER.exception("Error getting image from camera %s", media_entity_id)
@@ -284,6 +312,7 @@ class PhotoFrameImageView(HomeAssistantView):
                         image_data,
                         response.headers.get("Content-Type", "image/jpeg"),
                         request.headers.get("If-None-Match"),
+                        should_chime(self.hass, entry),
                     )
             except Exception:
                 _LOGGER.exception("Error getting image from entity %s", media_entity_id)

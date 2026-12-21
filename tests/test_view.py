@@ -23,6 +23,7 @@ from custom_components.esp32_photoframe.view import (
     PhotoFrameNotifyView,
     etag_matches,
     image_etag,
+    should_chime,
     should_rotate,
 )
 
@@ -39,11 +40,11 @@ async def client(hass, hass_client_no_auth):
     return await hass_client_no_auth()
 
 
-def _frame(hass, media_entity_id):
+def _frame(hass, media_entity_id, **options):
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_HOST: "http://192.168.1.50", CONF_HA_URL: "x", CONF_IMAGE_TOKEN: TOKEN},
-        options={"use_ha_images": True, "media_entity_id": media_entity_id},
+        options={"use_ha_images": True, "media_entity_id": media_entity_id, **options},
     )
     entry.add_to_hass(hass)
     return entry
@@ -195,6 +196,64 @@ def test_the_etag_is_strong_and_stable():
 )
 def test_if_none_match(header, matches):
     assert etag_matches(header, '"abc"') is matches
+
+
+async def test_a_new_image_asks_for_the_chime(hass, client, aioclient_mock):
+    """The chime rides on a 200 only, and never changes the ETag."""
+    hass.states.async_set("image.snapshot", "x", {"entity_picture": PICTURE})
+    hass.states.async_set("input_boolean.chime", "on")
+    _serve_picture(hass, aioclient_mock, b"first")
+    _frame(hass, "image.snapshot", chime_entity="input_boolean.chime")
+
+    status, _, headers = await _get(client)
+    assert status == 200
+    assert headers["X-Photoframe-Chime"] == "1"
+    etag = headers["ETag"]
+
+    status, _, headers = await _get(client, {"If-None-Match": etag})
+    assert status == 304
+    assert "X-Photoframe-Chime" not in headers
+
+    hass.states.async_set("input_boolean.chime", "off")
+    status, _, headers = await _get(client)
+    assert status == 200
+    assert "X-Photoframe-Chime" not in headers
+    assert headers["ETag"] == etag
+
+
+async def test_a_camera_image_asks_for_the_chime(hass, client):
+    camera = ModuleType("homeassistant.components.camera")
+    camera.async_get_image = AsyncMock(
+        return_value=SimpleNamespace(content=b"jpeg", content_type="image/jpeg")
+    )
+    hass.states.async_set("camera.front", "idle")
+    hass.states.async_set("binary_sensor.awake", "on")
+    _frame(hass, "camera.front", chime_entity="binary_sensor.awake")
+
+    with patch.dict(sys.modules, {"homeassistant.components.camera": camera}):
+        _, _, headers = await _get(client)
+
+    assert headers["X-Photoframe-Chime"] == "1"
+
+
+@pytest.mark.parametrize(
+    ("entity", "state", "chime"),
+    [
+        ("", None, False),
+        ("input_boolean.chime", "on", True),
+        ("input_boolean.chime", "off", False),
+        ("binary_sensor.awake", "on", True),
+        ("binary_sensor.awake", "unavailable", False),  # fails quiet
+        ("binary_sensor.awake", "unknown", False),
+        ("binary_sensor.missing", None, False),
+    ],
+)
+async def test_chime_gate(hass, entity, state, chime):
+    entry = MockConfigEntry(domain=DOMAIN, options={"chime_entity": entity})
+    if state is not None:
+        hass.states.async_set(entity, state)
+
+    assert should_chime(hass, entry) is chime
 
 
 @pytest.mark.parametrize(

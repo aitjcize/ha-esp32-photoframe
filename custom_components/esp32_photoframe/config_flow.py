@@ -205,7 +205,7 @@ class PhotoFrameOptionsFlow(config_entries.OptionsFlow):
         """Manage the options."""
         if user_input is not None:
             # entry.options also holds settings the entities write directly
-            # (media_entity_id, rotate_sensor, use_ha_images); replacing the
+            # (media_entity_id, rotate_sensor, chime_entity, use_ha_images); replacing the
             # whole dict here would silently reset them.
             return self.async_create_entry(
                 title="",
