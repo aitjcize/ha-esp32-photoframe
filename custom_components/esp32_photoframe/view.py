@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import re
@@ -33,8 +34,43 @@ _DEVICE_ID_RE = re.compile(r"[0-9a-fA-F]{12}")
 _wrong_address_logged: dict[str, float] = {}
 
 
-def _image_response(body: bytes, content_type: str | None) -> web.Response:
-    """An image response, typed only as an image and never sniffed."""
+# Sent with every image response. no-cache still lets the frame revalidate
+# with If-None-Match, which is what it does on each wake.
+_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+def image_etag(body: bytes) -> str:
+    """A strong ETag for an image: the start of its SHA-256."""
+    return '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+
+
+def etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Whether an If-None-Match header names this strong ETag.
+
+    The header may list several. Weak (W/) and malformed entries never
+    match: the frame only ever echoes the strong ETag it was given.
+    """
+    if not if_none_match:
+        return False
+    return any(candidate.strip() == etag for candidate in if_none_match.split(","))
+
+
+def _image_response(
+    body: bytes, content_type: str | None, if_none_match: str | None = None
+) -> web.Response:
+    """An image response, typed only as an image and never sniffed.
+
+    It carries an ETag; a request whose If-None-Match already names this
+    image gets a 304 without it, and the frame skips the e-paper refresh
+    (and its battery cost).
+    """
+    etag = image_etag(body)
+    if etag_matches(if_none_match, etag):
+        return web.Response(status=304, headers={**_NO_CACHE_HEADERS, "ETag": etag})
     content_type = (content_type or "").split(";", 1)[0].strip().lower()
     if content_type not in _IMAGE_TYPES:
         content_type = "application/octet-stream"
@@ -42,9 +78,8 @@ def _image_response(body: bytes, content_type: str | None) -> web.Response:
         body=body,
         content_type=content_type,
         headers={
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
+            **_NO_CACHE_HEADERS,
+            "ETag": etag,
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -208,7 +243,9 @@ class PhotoFrameImageView(HomeAssistantView):
 
             try:
                 image = await async_get_image(self.hass, media_entity_id)
-                return _image_response(image.content, image.content_type)
+                return _image_response(
+                    image.content, image.content_type, request.headers.get("If-None-Match")
+                )
             except Exception:
                 _LOGGER.exception("Error getting image from camera %s", media_entity_id)
                 return web.Response(status=500, text="Error getting image")
@@ -244,7 +281,9 @@ class PhotoFrameImageView(HomeAssistantView):
 
                     image_data = await response.read()
                     return _image_response(
-                        image_data, response.headers.get("Content-Type", "image/jpeg")
+                        image_data,
+                        response.headers.get("Content-Type", "image/jpeg"),
+                        request.headers.get("If-None-Match"),
                     )
             except Exception:
                 _LOGGER.exception("Error getting image from entity %s", media_entity_id)
