@@ -13,10 +13,19 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.network import is_cloud_connection
 from homeassistant.util import network as network_util
 
-from .const import CONF_IMAGE_LOCAL_ONLY, CONF_IMAGE_TOKEN, DOMAIN, IMAGE_ENDPOINT_PATH
+from .const import (
+    CONF_IMAGE_LOCAL_ONLY,
+    CONF_IMAGE_TOKEN,
+    DOMAIN,
+    EVENT_LONG_PRESS,
+    IMAGE_ENDPOINT_PATH,
+    NOTIFY_KEY_LONG_PRESS,
+    SIGNAL_KEY_EVENT,
+)
 from .coordinator import PhotoFrameCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -300,6 +309,24 @@ class PhotoFrameNotifyView(HomeAssistantView):
             coordinator = find_coordinator_by_device_id(self.hass, device_id)
             if not coordinator:
                 return web.Response(status=404, text="Device not found")
+
+            # A long press of the frame's KEY button. Only the frame itself may
+            # report one (automations act on it), and it says nothing about
+            # whether the frame is awake or going to sleep.
+            if state == NOTIFY_KEY_LONG_PRESS:
+                if coordinator.is_frame_address(request.remote):
+                    async_dispatcher_send(
+                        self.hass,
+                        SIGNAL_KEY_EVENT.format(coordinator.entry.entry_id),
+                        EVENT_LONG_PRESS,
+                    )
+                else:
+                    _LOGGER.info(
+                        "Key press for %s came from %s, not the frame's address; ignored",
+                        device_name,
+                        request.remote,
+                    )
+                return web.json_response({"rotate": should_rotate(self.hass, coordinator.entry)})
 
             # Anyone on the network can post this with the frame's MAC. From
             # another address it can't take a queued install, and only marks

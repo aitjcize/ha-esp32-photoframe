@@ -34,5 +34,12 @@ CONF_IMAGE_TOKEN = "image_token"
 CONF_IMAGE_LOCAL_ONLY = "image_local_only"
 CONF_PREVIOUS_IMAGE_URL = "previous_image_url"
 
+# The frame's KEY button: firmware that reports a long press posts this state
+# to the notify endpoint; the KEY event entity of the entry hears it through
+# this dispatcher signal (formatted with the entry id)
+NOTIFY_KEY_LONG_PRESS = "key_long_press"
+EVENT_LONG_PRESS = "long_press"
+SIGNAL_KEY_EVENT = "esp32_photoframe_key_{}"
+
 # The older device-wide keys a frame with rotate_schedules keeps per schedule
 SCHEDULE_FIELDS = {"rotation_mode": "source", "image_url": "url", "rotate_cron": "cron"}

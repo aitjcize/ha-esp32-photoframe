@@ -29,6 +29,7 @@ PLATFORMS: list[Platform] = [
     Platform.IMAGE,
     Platform.TIME,
     Platform.UPDATE,
+    Platform.EVENT,
 ]
 
 
