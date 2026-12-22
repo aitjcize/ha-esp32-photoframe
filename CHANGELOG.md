@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The frame skips the refresh when Home Assistant's image hasn't changed.**
+  Images served to the frame (URL rotation with Home Assistant as the image
+  source) now carry a strong `ETag`. The firmware already sends it back as
+  `If-None-Match` on its next wake; when the image is the same, the
+  integration answers `304 Not Modified` without a body and the frame keeps
+  the picture it has, saving the e-paper refresh and its battery cost.
+
 ## v2.15.0
 
 ### Changed

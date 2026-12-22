@@ -21,6 +21,8 @@ from custom_components.esp32_photoframe.const import (
 from custom_components.esp32_photoframe.view import (
     PhotoFrameImageView,
     PhotoFrameNotifyView,
+    etag_matches,
+    image_etag,
     should_rotate,
 )
 
@@ -47,8 +49,8 @@ def _frame(hass, media_entity_id):
     return entry
 
 
-async def _get(client):
-    resp = await client.get(f"{IMAGE_ENDPOINT_PATH}/{TOKEN}")
+async def _get(client, headers=None):
+    resp = await client.get(f"{IMAGE_ENDPOINT_PATH}/{TOKEN}", headers=headers)
     return resp.status, await resp.read(), resp.headers
 
 
@@ -122,6 +124,77 @@ async def test_camera_failure_is_a_server_error(hass, client):
         status, _, _ = await _get(client)
 
     assert status == 500
+
+
+def _serve_picture(hass, aioclient_mock, content):
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        f"http://localhost:8123{PICTURE}", content=content, headers={"Content-Type": "image/png"}
+    )
+
+
+async def test_the_frame_revalidates_with_the_etag(hass, client, aioclient_mock):
+    """An unchanged image is a 304 without a body, so the frame skips the refresh."""
+    hass.states.async_set("image.snapshot", "x", {"entity_picture": PICTURE})
+    _serve_picture(hass, aioclient_mock, b"first")
+    _frame(hass, "image.snapshot")
+
+    status, body, headers = await _get(client)
+    assert (status, body) == (200, b"first")
+    etag = headers["ETag"]
+    assert etag == image_etag(b"first")
+
+    status, body, headers = await _get(client, {"If-None-Match": etag})
+    assert (status, body) == (304, b"")
+    assert headers["ETag"] == etag
+    assert headers["Cache-Control"] == "no-cache, no-store, must-revalidate"
+
+    _serve_picture(hass, aioclient_mock, b"second")
+    status, body, headers = await _get(client, {"If-None-Match": etag})
+    assert (status, body) == (200, b"second")
+    assert headers["ETag"] not in (etag, None)
+
+
+async def test_a_camera_image_carries_an_etag(hass, client):
+    camera = ModuleType("homeassistant.components.camera")
+    camera.async_get_image = AsyncMock(
+        return_value=SimpleNamespace(content=b"jpeg", content_type="image/jpeg")
+    )
+    hass.states.async_set("camera.front", "idle")
+    _frame(hass, "camera.front")
+
+    with patch.dict(sys.modules, {"homeassistant.components.camera": camera}):
+        first = await _get(client)
+        second = await _get(client, {"If-None-Match": image_etag(b"jpeg")})
+
+    assert first[:2] == (200, b"jpeg")
+    assert first[2]["ETag"] == image_etag(b"jpeg")
+    assert second[:2] == (304, b"")
+
+
+def test_the_etag_is_strong_and_stable():
+    assert image_etag(b"x") == image_etag(b"x")
+    assert image_etag(b"x") != image_etag(b"y")
+    assert image_etag(b"x").startswith('"') and image_etag(b"x").endswith('"')
+    assert len(image_etag(b"x")) == 18
+
+
+@pytest.mark.parametrize(
+    ("header", "matches"),
+    [
+        (None, False),
+        ("", False),
+        ('"abc"', True),
+        (' "abc" ', True),
+        ('"old", "abc"', True),
+        ('"old","other"', False),
+        ('W/"abc"', False),  # weak: never from the frame
+        ("abc", False),  # unquoted: malformed
+        ("*", False),
+    ],
+)
+def test_if_none_match(header, matches):
+    assert etag_matches(header, '"abc"') is matches
 
 
 @pytest.mark.parametrize(
