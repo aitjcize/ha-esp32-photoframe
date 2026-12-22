@@ -14,6 +14,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .ble_wake import WAKE_MODES, async_ble_wake
 from .const import DOMAIN
 from .coordinator import PhotoFrameCoordinator
 from .dynamic_entities import async_setup_firmware_gated_entities
@@ -38,6 +39,14 @@ async def async_setup_entry(
     ]
 
     async_add_entities(entities)
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "button",
+        lambda _config: coordinator.bt_wake is not None,
+        [lambda: PhotoFrameWakeButton(coordinator, entry)],
+    )
     async_setup_firmware_gated_entities(
         hass,
         coordinator,
@@ -73,6 +82,42 @@ class PhotoFrameCheckFirmwareButton(CoordinatorEntity, ButtonEntity):
             raise HomeAssistantError("The frame did not report the result of its firmware check")
         if ota.get("state") == "error":
             raise HomeAssistantError(ota.get("error_message") or "Firmware check failed")
+
+
+class PhotoFrameWakeButton(CoordinatorEntity, ButtonEntity):
+    """Wake the frame through its built-in or external Bluetooth module."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Wake via Bluetooth"
+    _attr_icon = "mdi:bluetooth-connect"
+
+    def __init__(self, coordinator: PhotoFrameCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_bt_wake"
+        self._attr_device_info = coordinator.device_info
+        self._wake_lock = asyncio.Lock()
+
+    @property
+    def _target(self) -> tuple[str, str] | None:
+        """Use what the frame last reported even when its Wi-Fi is off."""
+        wake = self.coordinator.bt_wake
+        if not wake or wake["mode"] not in WAKE_MODES:
+            return None
+        return wake["mac"], wake["mode"]
+
+    @property
+    def available(self) -> bool:
+        """Wake does not need an HTTP connection to the frame."""
+        return self._target is not None
+
+    async def async_press(self) -> None:
+        """Only an explicit button press opens a Bluetooth connection."""
+        if self._wake_lock.locked():
+            raise HomeAssistantError("Bluetooth wake is already in progress")
+        async with self._wake_lock:
+            if not (target := self._target):
+                raise HomeAssistantError("Configure Bluetooth wake on the frame first")
+            await async_ble_wake(self.hass, *target)
 
 
 class PhotoFrameUseHaTimezoneButton(CoordinatorEntity, ButtonEntity):

@@ -88,11 +88,33 @@ The integration creates the following entities for easy control:
 
 #### Buttons
 - `button.esp32_photoframe_rotate_image` - Manually trigger image rotation (like pressing KEY button)
+- `button.esp32_photoframe_wake_via_bluetooth` - Wake a supported frame from deep sleep
 - `button.esp32_photoframe_use_home_assistant_time_zone` - Set the frame's time zone to Home Assistant's own
 
 #### Sensors
 - `sensor.esp32_photoframe_battery_level` - Battery percentage (shows last known value)
 - `sensor.esp32_photoframe_battery_voltage` - Battery voltage in volts (shows last known value)
+
+### Wake via Bluetooth
+
+A Bloomin8 Canvas 13.3" Gen 2 needs no settings: the button appears once
+Home Assistant has reached the frame while it is awake. On other supported
+boards, enable Bluetooth wake in the frame's web interface. Choose the wired
+wake pin, enter the module's Bluetooth MAC address and select the mode that
+matches your wiring.
+
+- **Pulse (Newbit XY-MBO26A)** writes `01` then `00` to F001 about 100 ms
+  apart. Frames without a mode setting use Pulse.
+
+Set up Home Assistant's Bluetooth integration with a local adapter or a
+Bluetooth proxy that supports active connections within range of the module.
+After saving the settings, press **Refresh status** while the frame is awake.
+Home Assistant remembers the address and mode through deep sleep and restarts.
+Refresh again after changing or disabling the module.
+
+Press **Wake via Bluetooth** or use the `button.press` action in an automation.
+The button can't confirm that the frame woke up.
+Wait for the frame to reconnect to Wi-Fi before sending an image or rotating.
 
 ### Services
 

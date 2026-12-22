@@ -28,15 +28,15 @@ def async_setup_firmware_gated_entities(
     coordinator: PhotoFrameCoordinator,
     async_add_entities: AddEntitiesCallback,
     platform_domain: str,
-    gate_key: str,
+    gate: str | Callable[[dict], bool],
     factories: list[Callable[[], Entity]],
     *,
     section: str = "config",
 ) -> None:
-    """Add entities while the device reports ``gate_key``; remove them when it stops.
+    """Add entities while the device reports ``gate``; remove them when it stops.
 
     * The entities are added the first time a fetched config contains
-      ``gate_key`` and are removed from the entity registry once the device
+      ``gate`` and are removed from the entity registry once the device
       reports a config without it (e.g. after an OTA that changed the scheduling
       model). Removal is by ``unique_id`` against the registry, so it also cleans
       up orphans left by an earlier static registration of these entities.
@@ -44,6 +44,7 @@ def async_setup_firmware_gated_entities(
       an empty config means "not seen yet" and is left untouched — we only act
       on a config we actually fetched. The coordinator keeps the last known
       config through sleep, so the key doesn't flap while the device dozes.
+    * ``gate`` is that key, or a function of the config that decides.
     """
     # Throwaway instances just to learn the unique_ids up front — constructing an
     # entity has no side effects until it's added to hass. We create fresh
@@ -57,7 +58,7 @@ def async_setup_firmware_gated_entities(
         config = coordinator.data.get(section, {})
         if not config:
             return  # device asleep / never seen this session — decide later
-        if gate_key in config:
+        if gate(config) if callable(gate) else gate in config:
             if not added:
                 async_add_entities([factory() for factory in factories])
                 added = True

@@ -24,6 +24,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .ble_wake import valid_mac
 from .const import (
     API_BATTERY,
     API_CONFIG,
@@ -556,6 +557,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 if system_info:
                     self.system_info = system_info
                     self._remember_reported_addresses(system_info)
+                    self._remember_bt_wake(system_info)
                     self._apply_board_identity(system_info)
 
             # Self-healing: keep the ConfigEntry's device_id in sync with the id
@@ -649,6 +651,26 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             if self._polled_address not in reported:
                 self._polled_address = None
             self._save_frame_addresses()
+
+    @property
+    def bt_wake(self) -> dict[str, Any] | None:
+        """How to wake the frame over Bluetooth (mac, mode), known while it sleeps too."""
+        return self.entry.data.get("bt_wake")
+
+    def _remember_bt_wake(self, system_info: dict[str, Any]) -> None:
+        """Keep what system-info says about waking the frame ("bt_wake")."""
+        known = self.bt_wake
+        reported = system_info.get("bt_wake")
+        wake = None
+        # An empty address means the owner gave none, a missing one that the
+        # frame couldn't read it
+        if isinstance(reported, dict) and reported.get("mac") != "":
+            if mac := valid_mac(reported.get("mac")) or (known or {}).get("mac"):
+                wake = {"mac": mac, "mode": reported.get("mode", "pulse")}
+        if wake != known:
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**self.entry.data, "bt_wake": wake}
+            )
 
     def _remember_frame_address(self, address: str | None) -> None:
         """Take the address a poll reached the frame at."""

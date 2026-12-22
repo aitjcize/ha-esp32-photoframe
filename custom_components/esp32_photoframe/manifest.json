@@ -1,6 +1,7 @@
 {
   "domain": "esp32_photoframe",
   "name": "ESP32 PhotoFrame",
+  "after_dependencies": ["bluetooth"],
   "codeowners": ["@aitjcize"],
   "config_flow": true,
   "dependencies": ["http"],
