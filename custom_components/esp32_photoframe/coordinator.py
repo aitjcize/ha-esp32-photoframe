@@ -11,7 +11,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -28,16 +28,44 @@ from .const import (
     API_BATTERY,
     API_CONFIG,
     API_DISPLAY_IMAGE,
+    API_OTA_CHANNEL,
     API_OTA_STATUS,
     API_PROCESSING_SETTINGS,
     API_SENSOR,
     API_SYSTEM_INFO,
     DOMAIN,
+    OTA_CHANNELS,
     SCHEDULE_FIELDS,
 )
 from .utils import normalize_firmware_version
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class FrameUnreachable(HomeAssistantError):
+    """The frame did not answer: asleep, or off the network."""
+
+
+class FirmwareTarget(NamedTuple):
+    """The exact OTA offer the user accepted. Legacy frames have no channel."""
+
+    channel: str
+    version: str
+
+    @classmethod
+    def from_status(cls, ota: dict[str, Any]) -> FirmwareTarget | None:
+        if "channel" not in ota:
+            return None
+        channel = ota["channel"]
+        version = ota.get("latest_version")
+        if (
+            channel not in OTA_CHANNELS
+            or not isinstance(version, str)
+            or not re.fullmatch(r"[A-Za-z0-9.+_-]{1,31}", version)
+        ):
+            raise HomeAssistantError("Check for firmware updates before installing")
+        return cls(channel, version)
+
 
 # How often an unverified going-to-sleep notice may make HA check the frame
 _ASLEEP_CHECK_INTERVAL = 10.0
@@ -271,6 +299,10 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         # not kept: a restart cannot resume an install.
         self._last_ota_data: dict[str, Any] = dict(entry.data.get("cached_ota", {}))
 
+        self._ota_lock = asyncio.Lock()
+        pending_channel = entry.data.get("pending_channel")
+        self.pending_channel = pending_channel if pending_channel in OTA_CHANNELS else None
+
         # Store last known sensor data to preserve when device is asleep
         self._last_sensor_data = {}
         self._last_processing_settings = {}
@@ -331,12 +363,20 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
         # A firmware install asked for while the frame slept, handed to it in
         # the reply to its next online notification (see view.py)
-        self._firmware_install_queued: bool = bool(
-            entry.data.get("pending_firmware_install", False)
-        )
+        queued = entry.data.get("pending_firmware_install", False)
+        self._firmware_install_queued = queued is True
+        self.firmware_install_target: FirmwareTarget | None = None
+        if isinstance(queued, dict):
+            try:
+                self.firmware_install_target = FirmwareTarget.from_status(
+                    {"channel": queued.get("channel"), "latest_version": queued.get("version")}
+                )
+                self._firmware_install_queued = True
+            except HomeAssistantError:
+                _LOGGER.warning("Ignoring malformed queued firmware install")
         # Set when the queued install was just handed over, until the update
         # entity picks it up to follow the install
-        self._firmware_install_handed_over: bool = False
+        self._firmware_install_handed_over: bool | FirmwareTarget = False
 
         # One config push at a time: a schedule write lists every schedule
         self._push_lock = asyncio.Lock()
@@ -501,19 +541,12 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             if fetched_settings and settings_version == self._processing_settings_version:
                 self._last_processing_settings = fetched_settings
 
-            # Try to fetch OTA data
-            _LOGGER.debug("Fetching OTA status from %s", self.host)
-            ota_data = await self._fetch_ota_status()
-
-            # If we got OTA data, update our cache
-            if ota_data:
-                _LOGGER.debug("OTA data fetched successfully: %s", ota_data.get("current_version"))
-                self._last_ota_data = ota_data
-                self._save_cached_ota()
-            # Otherwise, use the last known OTA data
-            else:
-                _LOGGER.debug("Using cached OTA data")
-                ota_data = self._last_ota_data
+            # A successful poll also delivers a channel change if the online
+            # notification was lost. Read the last snapshot again at return
+            # in case the user switches channels while we fetch the image.
+            async with self._ota_lock:
+                if await self._read_ota_status() and self.pending_channel:
+                    await self._write_channel(self.pending_channel, retry=True)
 
             # System info: once, and again whenever the frame answers a poll,
             # since its reported address can change with a new DHCP lease
@@ -539,6 +572,8 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     self.entry.data.get("device_id"),
                     remote_device_id,
                 )
+                if self.entry.data.get("device_id"):
+                    self._cancel_pending_ota()
                 new_data = {**self.entry.data}
                 new_data["device_id"] = remote_device_id
                 self.hass.config_entries.async_update_entry(self.entry, data=new_data)
@@ -557,7 +592,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             return {
                 "config": self._get_effective_config(),
                 "battery": battery_data,
-                "ota": ota_data,
+                "ota": self._last_ota_data,
                 "sensor": sensor_data,
                 "processing_settings": self._last_processing_settings,
             }
@@ -749,7 +784,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 self.async_set_updated_data({**self.data, "processing_settings": merged})
             return True
 
-    async def _fetch_ota_status(self) -> dict[str, Any]:
+    async def _fetch_ota_status(self, *, for_write: bool) -> dict[str, Any]:
         """Fetch OTA status data from photoframe."""
         try:
             async with self.session.get(
@@ -760,8 +795,33 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     _LOGGER.debug("OTA status endpoint returned HTTP %s", response.status)
                     return {}
                 data = await response.json()
+                if not isinstance(data, dict) or not data:
+                    return {}
+                # An unrecognized channel must not turn into a legacy install.
+                if "channel" in data and data["channel"] not in OTA_CHANNELS:
+                    return {}
+                expected = self.entry.data.get("device_id")
+                reported = data.get("device_id")
+                # Early channel builds report identity only in system-info.
+                if (
+                    expected
+                    and "channel" in data
+                    and (for_write or self.pending_channel)
+                    and not reported
+                ):
+                    info = await self._fetch_system_info(for_write=for_write)
+                    if not isinstance(info, dict) or not info.get("device_id"):
+                        return {}
+                    reported = info["device_id"]
+                if expected and reported and reported != expected:
+                    _LOGGER.warning("Ignoring OTA status from a different frame")
+                    self._cancel_pending_ota()
+                    return {}
                 current_version = str(data.get("current_version", "")).strip()
-                latest_version = str(data.get("latest_version", "")).strip()
+                latest_version = data.get("latest_version", "")
+                if not isinstance(latest_version, str):
+                    return {}
+                latest_version = latest_version.strip()
                 state = data.get("state", "idle")
                 if (
                     state == "update_available"
@@ -778,6 +838,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
                 # Extract the fields we need from the OTA status response
                 return {
+                    **({"channel": data["channel"]} if data.get("channel") in OTA_CHANNELS else {}),
                     "current_version": current_version,
                     "latest_version": latest_version,
                     "state": state,
@@ -786,17 +847,150 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                 }
         # A connect to a sleeping frame can hang until the timeout, which is no
         # ClientError (#17)
-        except (TimeoutError, aiohttp.ClientError, OSError) as err:
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as err:
+            if for_write and isinstance(
+                err, (TimeoutError, aiohttp.ClientConnectionError, OSError)
+            ):
+                raise FrameUnreachable("The frame did not answer") from err
             _LOGGER.debug("Failed to fetch OTA status: %r", err)
             return {}
 
-    async def async_refresh_ota_status(self) -> dict[str, Any]:
+    async def _read_ota_status(self, *, for_write: bool = False) -> dict[str, Any]:
+        """Called under the OTA lock so an old poll cannot undo a channel switch."""
+        ota = await self._fetch_ota_status(for_write=for_write)
+        if ota:
+            self._last_ota_data = ota
+            self._save_cached_ota()
+            if "channel" not in ota or self.pending_channel == ota["channel"]:
+                self._set_pending_channel(None)
+            target = self.firmware_install_target
+            if self.firmware_install_queued and (
+                ota.get("channel") != (target.channel if target else None)
+                or (target and ota["latest_version"] and ota["latest_version"] != target.version)
+            ):
+                self.take_firmware_install_request(handed_over=False)
+        return ota
+
+    async def async_refresh_ota_status(self, *, for_write: bool = False) -> dict[str, Any]:
         """Refresh OTA data without running a full coordinator update."""
-        ota_data = await self._fetch_ota_status()
-        if ota_data:
-            self._last_ota_data = ota_data
-            self.async_set_updated_data({**(self.data or {}), "ota": ota_data})
-        return ota_data
+        async with self._ota_lock:
+            ota = await self._read_ota_status(for_write=for_write)
+            if ota:
+                self.async_set_updated_data({**(self.data or {}), "ota": ota})
+            return ota
+
+    def _cancel_pending_ota(self) -> None:
+        """A replacement frame must not inherit queued writes."""
+        self._set_pending_channel(None)
+        self.take_firmware_install_request(handed_over=False)
+
+    def _set_pending_channel(self, channel: str | None) -> None:
+        if channel != self.pending_channel:
+            self.pending_channel = channel
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**self.entry.data, "pending_channel": channel}
+            )
+
+    async def async_set_channel(self, channel: str) -> None:
+        """Select a release channel separately from the image configuration."""
+        async with self._ota_lock:
+            if channel not in OTA_CHANNELS or "channel" not in self._last_ota_data:
+                raise HomeAssistantError("Unsupported firmware channel")
+            unchanged = channel == (self.pending_channel or self._last_ota_data["channel"])
+            if unchanged and self.reported_asleep:
+                return
+            # Supersede old work before a wake can take the previous install.
+            if not unchanged:
+                self._cancel_pending_ota()
+            try:
+                if self.reported_asleep:
+                    self._set_pending_channel(channel)
+                else:
+                    # After an HA restart even an apparently awake frame can be
+                    # asleep. Verify its live identity and support before writing.
+                    ota = await self._read_ota_status(for_write=True)
+                    if "channel" not in ota:
+                        raise HomeAssistantError("Could not verify the frame's release channel")
+                    if ota["channel"] != channel:
+                        await self._write_channel(channel, retry=False)
+            except FrameUnreachable:
+                if not unchanged:
+                    self._set_pending_channel(channel)
+            finally:
+                self.async_set_updated_data({**self.data, "ota": self._last_ota_data})
+
+    async def _write_channel(self, channel: str, *, retry: bool) -> None:
+        """Keep a sleeping frame's choice queued through connection failures and busy wakes."""
+        try:
+            async with self.session.put(
+                f"{self.host}{API_OTA_CHANNEL}",
+                json={"channel": channel},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status == 409:
+                    if retry:
+                        return
+                    raise HomeAssistantError("Firmware check or installation in progress")
+                if response.status != 200:
+                    raise HomeAssistantError(f"Channel change failed: HTTP {response.status}")
+                payload = await response.json(content_type=None)
+                if not isinstance(payload, dict) or payload.get("status") != "success":
+                    raise HomeAssistantError("Channel change rejected")
+        except (aiohttp.ClientConnectionError, TimeoutError, OSError):
+            self._set_pending_channel(channel)
+            return
+        except (HomeAssistantError, aiohttp.ClientError, ValueError) as err:
+            if retry:
+                _LOGGER.warning("Queued firmware channel change failed: %s", err)
+                return
+            raise HomeAssistantError(f"Could not set release channel: {err}") from err
+
+        # The frame clears the old offer before switching to the new source.
+        if self._last_ota_data.get("channel") != channel:
+            self._last_ota_data = {
+                "current_version": self._last_ota_data.get("current_version", ""),
+                "channel": channel,
+                "state": "idle",
+                "latest_version": "",
+            }
+            self._save_cached_ota()
+        self._set_pending_channel(None)
+
+    async def async_post_ota(
+        self, action: str, timeout: int, target: FirmwareTarget | None = None
+    ) -> dict[str, Any]:
+        """Call an OTA action and validate its JSON response."""
+        try:
+            async with self.session.post(
+                f"{self.host}/api/ota/{action}",
+                headers=(
+                    {"X-OTA-Channel": target.channel, "X-OTA-Version": target.version}
+                    if target
+                    else None
+                ),
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response:
+                if response.status != 200:
+                    raise HomeAssistantError(f"OTA {action} failed: HTTP {response.status}")
+                try:
+                    payload = await response.json(content_type=None)
+                except ValueError as err:
+                    raise HomeAssistantError(
+                        f"OTA {action} failed: unexpected reply from the frame"
+                    ) from err
+                if not isinstance(payload, dict):
+                    raise HomeAssistantError(
+                        f"OTA {action} failed: unexpected reply from the frame"
+                    )
+                if payload.get("status") != "success":
+                    raise HomeAssistantError(
+                        payload.get("message", f"Device rejected OTA {action}")
+                    )
+        except (aiohttp.ClientConnectionError, TimeoutError) as err:
+            raise FrameUnreachable(f"OTA {action} failed: the frame did not answer") from err
+        except aiohttp.ClientError as err:
+            raise HomeAssistantError(f"OTA {action} failed: {err}") from err
+        return payload
 
     async def _fetch_sensor(self) -> dict[str, Any]:
         """Fetch sensor data (temperature/humidity) from photoframe."""
@@ -823,7 +1017,7 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Failed to fetch sensor data: %s", err)
             return {}
 
-    async def _fetch_system_info(self) -> dict[str, Any]:
+    async def _fetch_system_info(self, *, for_write: bool = False) -> dict[str, Any]:
         """Fetch system info from photoframe."""
         try:
             async with self.session.get(
@@ -835,6 +1029,8 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
                     return {}
                 return await response.json()
         except aiohttp.ClientError as err:
+            if for_write and isinstance(err, aiohttp.ClientConnectionError):
+                raise FrameUnreachable("The frame did not answer") from err
             _LOGGER.debug("Failed to fetch system info: %s", err)
             return {}
 
@@ -975,13 +1171,15 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
 
         Same idea as _save_cached_config: the update entity can then report
         the installed and latest versions right after an HA restart instead
-        of being unavailable until the frame next wakes. Only the versions are
+        of being unavailable until the frame next wakes. Only the versions and channel are
         kept; a cached "downloading" state would be a lie after a restart.
         """
         cached = {
             "current_version": self._last_ota_data.get("current_version", ""),
             "latest_version": self._last_ota_data.get("latest_version", ""),
         }
+        if "channel" in self._last_ota_data:
+            cached["channel"] = self._last_ota_data["channel"]
         if self.entry.data.get("cached_ota") == cached:
             return
         new_data = {**self.entry.data, "cached_ota": cached}
@@ -1039,9 +1237,35 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         """Whether a firmware install waits for the frame's next wake."""
         return self._firmware_install_queued
 
-    def queue_firmware_install(self) -> None:
-        """Have the frame install the latest firmware when it next wakes."""
+    def queue_firmware_install(self, target: FirmwareTarget | None) -> None:
+        """Keep the original target even if the frame falls asleep mid-request."""
+        if self.pending_channel or (target.channel if target else None) != self.data.get(
+            "ota", {}
+        ).get("channel"):
+            raise HomeAssistantError("The firmware channel changed; check for updates again")
+        self.firmware_install_target = target
         self._set_firmware_install_queued(True)
+
+    def firmware_install_reply(self, channel: Any) -> dict[str, Any]:
+        """Hand a saved offer to a matching wake under the frame's channel guard."""
+        if not self.firmware_install_queued or self.pending_channel:
+            return {}
+        target = self.firmware_install_target
+        if target and channel is None:
+            # First channel-aware builds have guarded HTTP installs only.
+            return {}
+        expected = target.channel if target else None
+        if channel != expected or self.data.get("ota", {}).get("channel") != expected:
+            self.take_firmware_install_request(handed_over=False)
+            return {}
+        self.take_firmware_install_request()
+        if target:
+            return {
+                "install_update": True,
+                "install_channel": target.channel,
+                "install_version": target.version,
+            }
+        return {"install_update": True}
 
     def take_firmware_install_request(self, handed_over: bool = True) -> bool:
         """Return whether an install is queued, and clear it: the frame is being told.
@@ -1051,12 +1275,14 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         """
         if not self._firmware_install_queued:
             return False
-        self._firmware_install_handed_over = handed_over
+        self._firmware_install_handed_over = (
+            (self.firmware_install_target or True) if handed_over else False
+        )
         self._set_firmware_install_queued(False)
         return True
 
-    def pop_firmware_install_handover(self) -> bool:
-        """Return whether a queued install was just handed to the frame, once."""
+    def pop_firmware_install_handover(self) -> bool | FirmwareTarget:
+        """Return the handed-off target once, or True for a legacy install."""
         handed_over = self._firmware_install_handed_over
         self._firmware_install_handed_over = False
         return handed_over
@@ -1065,7 +1291,13 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         self._firmware_install_queued = queued
         # Persisted, so a queued install survives an HA restart like pending
         # config changes do
-        new_data = {**self.entry.data, "pending_firmware_install": queued}
+        if not queued:
+            self.firmware_install_target = None
+        target = self.firmware_install_target
+        new_data = {
+            **self.entry.data,
+            "pending_firmware_install": target._asdict() if target else queued,
+        }
         self.hass.config_entries.async_update_entry(self.entry, data=new_data)
         self.async_update_listeners()
 

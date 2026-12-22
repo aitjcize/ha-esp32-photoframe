@@ -51,6 +51,20 @@ All settings are available as device controls - no need to dig into configuratio
 - **Rotation Schedule** text - Set when images rotate, using cron rules
 - **Time Zone** text - The zone the schedule runs in, as an IANA name or POSIX TZ rule (follows DST)
 
+### Firmware updates
+
+On frames that report a release channel, choose **stable** or **dev** in
+**Release channel**. Dev builds may be unstable. The **Auto update firmware**
+switch follows the selected channel. A channel change clears the previous
+offer. While the frame is awake, use **Check for firmware updates** to
+refresh the offer and **Firmware** to install it.
+
+If the frame sleeps, the selector shows the queued choice. Its
+`reported_channel` attribute shows the last confirmed value and `pending`
+stays true until the frame accepts the change. Channel changes and queued
+installs survive a Home Assistant restart. Changing channels cancels a
+queued install. If the offer changes, check again before installing.
+
 ## Usage
 
 ### Entities

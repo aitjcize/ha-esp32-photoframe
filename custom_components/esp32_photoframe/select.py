@@ -5,10 +5,11 @@ from __future__ import annotations
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, OTA_CHANNELS
 from .coordinator import (
     PendingConfigEntityMixin,
     PhotoFrameCoordinator,
@@ -39,6 +40,16 @@ async def async_setup_entry(
 
     async_add_entities(entities)
 
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "select",
+        "channel",
+        [lambda: PhotoFrameReleaseChannelSelect(coordinator, entry)],
+        section="ota",
+    )
+
     # Advanced network settings (#43): only firmware reporting ip_mode
     # supports static IP configuration.
     async_setup_firmware_gated_entities(
@@ -49,6 +60,35 @@ async def async_setup_entry(
         "ip_mode",
         [lambda: PhotoFrameIpModeSelect(coordinator, entry)],
     )
+
+
+class PhotoFrameReleaseChannelSelect(CoordinatorEntity, SelectEntity):
+    """The frame's release channel, editable while it sleeps."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Release channel"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:source-branch"
+    _attr_options = list(OTA_CHANNELS)
+
+    def __init__(self, coordinator: PhotoFrameCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_release_channel"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def current_option(self) -> str | None:
+        return self.coordinator.pending_channel or self.coordinator.data["ota"].get("channel")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {
+            "pending": self.coordinator.pending_channel is not None,
+            "reported_channel": self.coordinator.data["ota"].get("channel"),
+        }
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_set_channel(option)
 
 
 class PhotoFrameRotationModeSelect(PendingConfigEntityMixin, CoordinatorEntity, SelectEntity):

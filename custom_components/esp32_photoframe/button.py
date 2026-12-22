@@ -10,11 +10,13 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import PhotoFrameCoordinator
+from .dynamic_entities import async_setup_firmware_gated_entities
 from .timezones import async_resolve_timezone, remember_timezone_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +38,41 @@ async def async_setup_entry(
     ]
 
     async_add_entities(entities)
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "button",
+        "channel",
+        [lambda: PhotoFrameCheckFirmwareButton(coordinator, entry)],
+        section="ota",
+    )
+
+
+class PhotoFrameCheckFirmwareButton(CoordinatorEntity, ButtonEntity):
+    """Refresh the offer after changing channels without installing it."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Check for firmware updates"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:update"
+
+    def __init__(self, coordinator: PhotoFrameCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_check_firmware"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.available and not self.coordinator.pending_channel
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_post_ota("check", timeout=40)
+        ota = await self.coordinator.async_refresh_ota_status()
+        if not ota:
+            raise HomeAssistantError("The frame did not report the result of its firmware check")
+        if ota.get("state") == "error":
+            raise HomeAssistantError(ota.get("error_message") or "Firmware check failed")
 
 
 class PhotoFrameUseHaTimezoneButton(CoordinatorEntity, ButtonEntity):

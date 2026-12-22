@@ -18,6 +18,8 @@ API_SYSTEM_INFO = "/api/system-info"
 API_DISPLAY_IMAGE = "/api/display-image"
 API_ROTATE = "/api/rotate"
 API_OTA_STATUS = "/api/ota/status"
+API_OTA_CHANNEL = "/api/ota/channel"
+OTA_CHANNELS = ("stable", "dev")
 API_CURRENT_IMAGE = "/api/current_image"
 API_PROCESSING_SETTINGS = "/api/settings/processing"
 

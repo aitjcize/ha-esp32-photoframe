@@ -327,7 +327,11 @@ class PhotoFrameNotifyView(HomeAssistantView):
                     self.hass.async_create_task(coordinator.async_request_refresh())
                 return web.json_response({"rotate": should_rotate(self.hass, coordinator.entry)})
 
-            online = state not in ("offline", "update")
+            # Claim a queued install before scheduling a poll. An eager refresh
+            # can otherwise attempt the same install over HTTP during this wake.
+            reply = {"rotate": should_rotate(self.hass, coordinator.entry)}
+            if state == "online":
+                reply.update(coordinator.firmware_install_reply(data.get("ota_channel")))
             if state == "offline":
                 # Mark device as offline
                 _LOGGER.info("Device %s going offline (deep sleep)", device_name)
@@ -353,15 +357,6 @@ class PhotoFrameNotifyView(HomeAssistantView):
                 self.hass.async_create_task(coordinator.async_push_pending_config())
                 self.hass.async_create_task(coordinator.async_request_refresh())
 
-            # Answer the device's rotation-gate question (piggybacked on the
-            # online notification): { "rotate": true|false }, plus
-            # "install_update": true when a queued install is handed over.
-            reply = {"rotate": should_rotate(self.hass, coordinator.entry)}
-            # A firmware install queued while it slept: the frame runs it during
-            # this wake and stays up until it finishes
-            if online and coordinator.take_firmware_install_request():
-                _LOGGER.info("Asking device %s to install the latest firmware", device_name)
-                reply["install_update"] = True
             return web.json_response(reply)
         except Exception:
             _LOGGER.debug("Error processing notification", exc_info=True)

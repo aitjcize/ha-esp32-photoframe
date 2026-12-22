@@ -116,7 +116,7 @@ class FakeFrame:
         self.timing_out: set[str] = set()
         self.requests: list[tuple[str, str, object]] = []
         pattern = re.compile("^" + re.escape(host) + "/")
-        for method in ("get", "post", "patch"):
+        for method in ("get", "post", "patch", "put"):
             aioclient_mock.request(method, pattern, side_effect=self._handle)
 
     def sent(self, method: str, path: str) -> list[object]:
@@ -207,6 +207,11 @@ class FakeFrame:
     def _get_api_ota_status(self, method, url, data):
         return self._reply(method, url, json=self.ota)
 
+    def _put_api_ota_channel(self, method, url, data):
+        if self.ota["channel"] != data["channel"]:
+            self.ota.update(channel=data["channel"], latest_version="", state="idle")
+        return self._reply(method, url, json={"status": "success"})
+
     def _post_api_ota_check(self, method, url, data):
         return self._reply(method, url, json=self.ota_check)
 
@@ -268,10 +273,10 @@ async def notify(hass, hass_client_no_auth, setup_frame):
     """Post a notification as the frame would (needs the integration set up)."""
     client = await hass_client_no_auth()
 
-    async def post(state: str, device_id: str = DEVICE_ID) -> dict:
+    async def post(state: str, device_id: str = DEVICE_ID, **extra) -> dict:
         response = await client.post(
             "/api/esp32_photoframe/notify",
-            json={"device_id": device_id, "device_name": "Frame", "state": state},
+            json={"device_id": device_id, "device_name": "Frame", "state": state, **extra},
         )
         assert response.status == 200, await response.text()
         reply = await response.json()

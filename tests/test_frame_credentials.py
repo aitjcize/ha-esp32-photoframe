@@ -92,6 +92,9 @@ async def test_release_notes_do_not_carry_the_frame_password(hass, aioclient_moc
 
 async def test_ota_requests_carry_the_frame_password(hass, aioclient_mock, update_entity):
     """The frame's own OTA endpoints still authenticate."""
+    ota = update_entity.coordinator.data["ota"]
+    ota["channel"] = "stable"
+    aioclient_mock.get(f"{FRAME}{API_OTA_STATUS}", json=ota)
     aioclient_mock.post(
         f"{FRAME}/api/ota/check", json={"status": "success", "update_available": True}
     )
@@ -101,7 +104,10 @@ async def test_ota_requests_carry_the_frame_password(hass, aioclient_mock, updat
         await update_entity.async_install(None, False)
 
     assert _headers_of(aioclient_mock, f"{FRAME}/api/ota/check")["Authorization"] == AUTH
-    assert _headers_of(aioclient_mock, f"{FRAME}/api/ota/update")["Authorization"] == AUTH
+    headers = _headers_of(aioclient_mock, f"{FRAME}/api/ota/update")
+    assert headers["Authorization"] == AUTH
+    assert headers["X-OTA-Channel"] == "stable"
+    assert headers["X-OTA-Version"] == "v2.20.1"
 
 
 async def test_every_poll_carries_the_frame_password(hass, aioclient_mock, entry):

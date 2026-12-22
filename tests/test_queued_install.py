@@ -182,6 +182,7 @@ async def test_an_always_on_frame_installs_straight_away(hass, aioclient_mock, e
     aioclient_mock.post(
         f"{FRAME}/api/ota/check", json={"status": "success", "update_available": True}
     )
+    aioclient_mock.get(f"{FRAME}{API_OTA_STATUS}", json=coordinator.data["ota"])
     aioclient_mock.post(f"{FRAME}/api/ota/update", json={"status": "success"})
     entity = _entity(hass, entry, coordinator)
 
@@ -190,7 +191,7 @@ async def test_an_always_on_frame_installs_straight_away(hass, aioclient_mock, e
         assert not coordinator.firmware_install_queued
         assert entity.in_progress
         entity._install_task.cancel()
-    assert aioclient_mock.call_count == 2
+    assert aioclient_mock.call_count == 3
 
 
 async def test_a_queued_install_goes_out_when_the_frame_answers_a_poll(hass, aioclient_mock, entry):
@@ -204,6 +205,7 @@ async def test_a_queued_install_goes_out_when_the_frame_answers_a_poll(hass, aio
     aioclient_mock.post(
         f"{FRAME}/api/ota/check", json={"status": "success", "update_available": True}
     )
+    aioclient_mock.get(f"{FRAME}{API_OTA_STATUS}", json=coordinator.data["ota"])
     aioclient_mock.post(f"{FRAME}/api/ota/update", json={"status": "success"})
     with patch.object(entity, "_async_track_install", _follow_forever):
         # Back: a poll succeeds without an online notification
@@ -213,7 +215,7 @@ async def test_a_queued_install_goes_out_when_the_frame_answers_a_poll(hass, aio
             await entity._queued_install_task
 
         assert not coordinator.firmware_install_queued
-        assert aioclient_mock.call_count == 2
+        assert aioclient_mock.call_count == 3
         assert entity.in_progress
         entity._install_task.cancel()
 
@@ -287,6 +289,7 @@ async def test_an_install_queued_before_a_restart_goes_out_once_added(hass, aioc
     aioclient_mock.post(
         f"{FRAME}/api/ota/check", json={"status": "success", "update_available": True}
     )
+    aioclient_mock.get(f"{FRAME}{API_OTA_STATUS}", json=coordinator.data["ota"])
     aioclient_mock.post(f"{FRAME}/api/ota/update", json={"status": "success"})
     entity = PhotoFrameFirmwareUpdate(coordinator, entry)
     entity.hass = hass
@@ -296,5 +299,5 @@ async def test_an_install_queued_before_a_restart_goes_out_once_added(hass, aioc
         entity._install_queued_if_up()  # what async_added_to_hass runs
         await entity._queued_install_task
         assert not coordinator.firmware_install_queued
-        assert aioclient_mock.call_count == 2
+        assert aioclient_mock.call_count == 3
         entity._install_task.cancel()

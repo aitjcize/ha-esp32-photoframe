@@ -155,7 +155,9 @@ async def test_install_follows_the_frame_to_the_end(
     assert state.attributes["ota_state"] == final["state"]
     # It stopped at the frame's final state, not by running out of attempts
     assert "Timed out" not in caplog.text
-    assert len(frame.sent("get", API_OTA_STATUS)) - polls_before <= 3
+    assert (
+        len(frame.sent("get", API_OTA_STATUS)) - polls_before <= 4
+    )  # verify offer, then track install
     if message:
         assert message in caplog.text
 
@@ -231,10 +233,9 @@ async def test_install_with_a_broken_connection(hass, frame, setup_frame):
 
 
 async def test_tracking_gives_up_after_its_attempts(hass, frame, setup_frame, fast_polling, caplog):
-    frame.unreachable.add(API_OTA_STATUS)  # a frame mid-install may not answer
-
     with patch.object(update_module, "_OTA_POLL_ATTEMPTS", 3):
         await _install(hass)
+        frame.unreachable.add(API_OTA_STATUS)
         entity = _entity(hass)
         for _ in range(20):
             if entity._install_task is None:
@@ -244,16 +245,15 @@ async def test_tracking_gives_up_after_its_attempts(hass, frame, setup_frame, fa
             pytest.fail("install tracking never gave up")
 
     assert "Timed out waiting for firmware update status" in caplog.text
-    assert len(frame.sent("get", API_OTA_STATUS)) == 1 + 3  # setup poll, then 3 tries
+    assert len(frame.sent("get", API_OTA_STATUS)) == 2 + 3  # setup, verify offer, then 3 tries
 
 
 async def test_tracking_outlives_a_frame_whose_connect_times_out(
     hass, frame, setup_frame, fast_polling, caplog
 ):
-    frame.timing_out.add(API_OTA_STATUS)
-
     with patch.object(update_module, "_OTA_POLL_ATTEMPTS", 3):
         await _install(hass)
+        frame.timing_out.add(API_OTA_STATUS)
         entity = _entity(hass)
         for _ in range(20):
             if entity._install_task is None:

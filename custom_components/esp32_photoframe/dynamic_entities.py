@@ -30,6 +30,8 @@ def async_setup_firmware_gated_entities(
     platform_domain: str,
     gate_key: str,
     factories: list[Callable[[], Entity]],
+    *,
+    section: str = "config",
 ) -> None:
     """Add entities while the device reports ``gate_key``; remove them when it stops.
 
@@ -52,7 +54,7 @@ def async_setup_firmware_gated_entities(
     @callback
     def _sync() -> None:
         nonlocal added
-        config = coordinator.data.get("config", {})
+        config = coordinator.data.get(section, {})
         if not config:
             return  # device asleep / never seen this session — decide later
         if gate_key in config:
