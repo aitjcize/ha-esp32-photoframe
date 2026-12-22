@@ -35,7 +35,6 @@ async def async_setup_entry(
         PhotoFrameToneModeSelect(coordinator, entry),
         PhotoFrameColorMethodSelect(coordinator, entry),
         PhotoFrameRotateEnabledSensorSelect(coordinator, entry, hass),
-        PhotoFrameChimeEntitySelect(coordinator, entry, hass),
     ]
 
     async_add_entities(entities)
@@ -49,6 +48,16 @@ async def async_setup_entry(
         "select",
         "ip_mode",
         [lambda: PhotoFrameIpModeSelect(coordinator, entry)],
+    )
+
+    # Only a frame with a speaker reports a chime volume
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "select",
+        "chime_volume",
+        [lambda: PhotoFrameChimeEntitySelect(coordinator, entry, hass)],
     )
 
 
@@ -338,9 +347,10 @@ class PhotoFrameChimeEntitySelect(_HelperEntitySelect):
     """Input boolean or binary sensor that asks the frame to chime.
 
     While it is on, a new Home Assistant image comes with a request to play
-    the frame's chime once the refresh is done (firmware with a speaker
-    support only; others ignore it). Pick "None" to never chime. Quiet hours
-    and such belong in the entity, e.g. a Template binary-sensor helper.
+    the frame's chime once the refresh is done. Pick "None" to never chime.
+    Quiet hours and such belong in the entity, e.g. a Template binary-sensor
+    helper. Only registered while the frame reports a chime volume, which
+    takes a speaker.
     """
 
     _attr_icon = "mdi:bell-ring-outline"

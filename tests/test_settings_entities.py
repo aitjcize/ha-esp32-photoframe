@@ -452,7 +452,34 @@ async def test_rotate_sensor_lists_binary_sensors(hass, config_entry, setup_fram
     assert config_entry.options["rotate_sensor"] == ""
 
 
-async def test_chime_entity_lists_booleans_and_binary_sensors(hass, config_entry, setup_frame):
+async def test_chime_entities_need_a_speaker(hass, setup_frame, frame):
+    """A frame reports chime_volume only with a speaker."""
+    entity_ids = ("select.frame_chime_sensor", "number.frame_chime_volume")
+    registry = er.async_get(hass)
+    assert not any(registry.async_get(entity_id) for entity_id in entity_ids)
+
+    await _set_config(hass, setup_frame, frame, {"chime_volume": 70})
+    assert hass.states.get("select.frame_chime_sensor").state == "None"
+    assert hass.states.get("number.frame_chime_volume").state == "70"
+
+    del frame.config["chime_volume"]
+    await setup_frame.async_refresh()
+    await hass.async_block_till_done()
+    assert not any(registry.async_get(entity_id) for entity_id in entity_ids)
+
+
+async def test_chime_volume_is_sent_to_the_frame(hass, setup_frame, frame):
+    await _set_config(hass, setup_frame, frame, {"chime_volume": 70})
+
+    await _call(hass, "number", "set_value", "number.frame_chime_volume", value=0)
+    assert frame.sent("patch", API_CONFIG) == [{"chime_volume": 0}]
+    assert hass.states.get("number.frame_chime_volume").state == "0"
+
+
+async def test_chime_entity_lists_booleans_and_binary_sensors(
+    hass, config_entry, setup_frame, frame
+):
+    await _set_config(hass, setup_frame, frame, {"chime_volume": 70})
     hass.states.async_set("binary_sensor.awake_hours", "on")
     hass.states.async_set("input_boolean.chime", "off")
     hass.states.async_set("switch.lamp", "off")  # not offered

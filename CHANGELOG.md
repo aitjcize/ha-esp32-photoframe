@@ -10,7 +10,9 @@
   speaker to play its chime once the refresh is done. A `304` never asks,
   and the chime doesn't change the image's ETag. Unlike the rotation gate it
   fails quiet: a missing or unavailable entity means no chime. Put quiet
-  hours into the entity (a Template binary-sensor helper, say).
+  hours into the entity (a Template binary-sensor helper, say). A "Chime
+  volume" slider sets the loudness, 0 turning it off. Both appear only on a
+  frame that reports a `chime_volume`, which takes a speaker.
 - **The frame skips the refresh when Home Assistant's image hasn't changed.**
   Images served to the frame (URL rotation with Home Assistant as the image
   source) now carry a strong `ETag`. The firmware already sends it back as
