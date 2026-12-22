@@ -47,6 +47,8 @@ All settings are available as device controls - no need to dig into configuratio
 - **Rotation Mode** select - Switch between storage or URL rotation
 - **Auto Rotate** switch - Enable/disable automatic rotation
 - **Auto Rotate Enabled Sensor** select - Only rotate while a chosen binary sensor is on
+- **Chime Sensor** select - Play the frame's chime after a new image while a chosen input boolean or binary sensor is on (frames with a speaker)
+- **Chime Volume** number - How loud the chime is, 0 for off (frames with a speaker)
 - **Deep Sleep** switch - Enable/disable deep sleep for battery saving
 - **Rotation Schedule** text - Set when images rotate, using cron rules
 - **Time Zone** text - The zone the schedule runs in, as an IANA name or POSIX TZ rule (follows DST)

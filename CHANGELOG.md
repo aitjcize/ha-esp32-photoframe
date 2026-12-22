@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Chime after a new picture.** A new "Chime sensor" select picks an
+  input boolean or binary sensor. While it is on, a new Home Assistant image
+  comes with an `X-Photoframe-Chime: 1` header, asking firmware with a
+  speaker to play its chime once the refresh is done. A `304` never asks,
+  and the chime doesn't change the image's ETag. Unlike the rotation gate it
+  fails quiet: a missing or unavailable entity means no chime. Put quiet
+  hours into the entity (a Template binary-sensor helper, say). A "Chime
+  volume" slider sets the loudness, 0 turning it off. Both appear only on a
+  frame that reports a `chime_volume`, which takes a speaker.
+- **The frame skips the refresh when Home Assistant's image hasn't changed.**
+  Images served to the frame (URL rotation with Home Assistant as the image
+  source) now carry a strong `ETag`. The firmware already sends it back as
+  `If-None-Match` on its next wake; when the image is the same, the
+  integration answers `304 Not Modified` without a body and the frame keeps
+  the picture it has, saving the e-paper refresh and its battery cost.
+
 ## v2.15.0
 
 ### Changed

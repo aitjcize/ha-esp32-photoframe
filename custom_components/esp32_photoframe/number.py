@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import PhotoFrameCoordinator, ProcessingSettingEntityMixin
+from .coordinator import (
+    PendingConfigEntityMixin,
+    PhotoFrameCoordinator,
+    ProcessingSettingEntityMixin,
+)
+from .dynamic_entities import async_setup_firmware_gated_entities
 
 
 async def async_setup_entry(
@@ -42,6 +49,46 @@ async def async_setup_entry(
     ]
 
     async_add_entities(entities)
+
+    # Only a frame with a speaker reports a chime volume
+    async_setup_firmware_gated_entities(
+        hass,
+        coordinator,
+        async_add_entities,
+        "number",
+        "chime_volume",
+        [lambda: PhotoFrameChimeVolumeNumber(coordinator, entry)],
+    )
+
+
+class PhotoFrameChimeVolumeNumber(PendingConfigEntityMixin, CoordinatorEntity, NumberEntity):
+    """How loud the frame plays its chime; 0 turns it off."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.SLIDER
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 5
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _config_key = "chime_volume"
+    _default_icon = "mdi:volume-high"
+
+    def __init__(self, coordinator: PhotoFrameCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the number."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_chime_volume"
+        self._attr_name = "Chime volume"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the chime volume the frame reports."""
+        return self.coordinator.data.get("config", {}).get("chime_volume")
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Set the chime volume."""
+        await self.coordinator.async_set_config({"chime_volume": int(value)})
 
 
 class PhotoFrameProcessingNumber(ProcessingSettingEntityMixin, CoordinatorEntity, NumberEntity):

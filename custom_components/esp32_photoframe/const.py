@@ -33,6 +33,10 @@ CONF_IMAGE_TOKEN = "image_token"
 # and the frame's own image URL from before "Use HA images" was turned on
 CONF_IMAGE_LOCAL_ONLY = "image_local_only"
 CONF_PREVIOUS_IMAGE_URL = "previous_image_url"
+# Option: the input_boolean or binary_sensor that asks the frame to chime after
+# it shows a new Home Assistant image, and the response header that carries it
+CONF_CHIME_ENTITY = "chime_entity"
+CHIME_HEADER = "X-Photoframe-Chime"
 
 # The older device-wide keys a frame with rotate_schedules keeps per schedule
 SCHEDULE_FIELDS = {"rotation_mode": "source", "image_url": "url", "rotate_cron": "cron"}
