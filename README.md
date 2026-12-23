@@ -105,6 +105,9 @@ matches your wiring.
 
 - **Pulse (Newbit XY-MBO26A)** writes `01` then `00` to F001 about 100 ms
   apart. Frames without a mode setting use Pulse.
+- **Link (Newbit XY-MBO6BA)** connects for about 200 ms and disconnects
+  without sending data. Any Bluetooth connection to the module can wake
+  the frame, including a connection from another device.
 
 Set up Home Assistant's Bluetooth integration with a local adapter or a
 Bluetooth proxy that supports active connections within range of the module.

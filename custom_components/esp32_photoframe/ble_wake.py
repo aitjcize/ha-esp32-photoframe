@@ -1,4 +1,4 @@
-"""Wake a sleeping frame through its built-in radio or a Newbit XY-MBO26A."""
+"""Wake a sleeping frame through a Newbit XY-MBO26A or XY-MBO6BA."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 if TYPE_CHECKING:
     from bleak import BleakClient
 
-WAKE_MODES = ("pulse",)
+WAKE_MODES = ("pulse", "link")
 _WAKE_SERVICE = "0000f000-0000-1000-8000-00805f9b34fb"
 _WAKE_CHAR = "0000f001-0000-1000-8000-00805f9b34fb"
 
@@ -75,9 +75,19 @@ async def async_ble_wake(hass: HomeAssistant, address: str, mode: str = "pulse")
         )
 
     try:
-        client = await establish_connection(BleakClient, device, name=f"PhotoFrame ({address})")
+        # LINK can fire before discovery fails. The retry connector can retry
+        # transient failures even with max_attempts=1.
+        if mode == "link":
+            client = BleakClient(device)
+        else:
+            client = await establish_connection(BleakClient, device, name=f"PhotoFrame ({address})")
         try:
-            await _pulse(client)
+            if mode == "link":
+                async with asyncio.timeout(15):
+                    await client.connect()
+                await asyncio.sleep(0.2)
+            else:
+                await _pulse(client)
         finally:
             async with asyncio.timeout(5):
                 await client.disconnect()

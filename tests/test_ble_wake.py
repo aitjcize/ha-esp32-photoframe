@@ -6,6 +6,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
+from bleak.exc import BleakError
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.exceptions import HomeAssistantError
 
@@ -76,6 +77,65 @@ async def test_wake_after_reload_while_asleep(hass, frame, config_entry, capable
     bluetooth.client.services.get_service.assert_called_once_with(SERVICE)
     bluetooth.service.get_characteristic.assert_called_once_with(CHAR.uuid)
     assert bluetooth.client.method_calls == [ON, OFF, call.disconnect()]
+
+
+async def test_link_wake_after_reload_while_asleep(hass, frame, config_entry, capable, bluetooth):
+    frame.system_info["bt_wake"]["mode"] = "link"
+    frame.ota["channel"] = "stable"
+    await capable.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("button.frame_check_for_firmware_updates") is not None
+    frame.unreachable.add("*")
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(BUTTON).state != STATE_UNAVAILABLE
+    bluetooth.connect.assert_not_awaited()
+    frame.requests.clear()
+
+    await _press(hass)
+
+    assert not frame.requests
+    bluetooth.async_ble_device_from_address.assert_called_once_with(hass, MAC, connectable=True)
+    bluetooth.connect.assert_not_awaited()
+    bluetooth.link.assert_called_once_with(bluetooth.async_ble_device_from_address.return_value)
+    bluetooth.client.services.get_service.assert_not_called()
+    assert bluetooth.client.method_calls == [call.connect(), call.disconnect()]
+
+
+async def test_transient_link_failure_never_retries(hass, bluetooth):
+    # A transient discovery failure can happen after LINK has already risen.
+    client = bluetooth.client
+    client.connect.side_effect = [BleakError("ESP_GATT_CONN_TERMINATE_PEER_USER"), None]
+    with pytest.raises(HomeAssistantError, match="ESP_GATT_CONN_TERMINATE_PEER_USER"):
+        await ble_wake.async_ble_wake(hass, MAC, "link")
+    bluetooth.connect.assert_not_awaited()
+    assert client.method_calls == [call.connect(), call.disconnect()]
+
+
+async def test_refresh_switches_between_link_and_pulse(hass, frame, capable, bluetooth):
+    frame.system_info["bt_wake"]["mode"] = "link"
+    await capable.async_refresh()
+    await _press(hass)
+    frame.system_info["bt_wake"]["mode"] = "pulse"
+    await capable.async_refresh()
+    await _press(hass)
+    assert bluetooth.client.method_calls == [
+        call.connect(),
+        call.disconnect(),
+        ON,
+        OFF,
+        call.disconnect(),
+    ]
+
+
+async def test_cancelled_link_wake_disconnects_without_writing(hass, bluetooth):
+    client = bluetooth.client
+    with patch.object(ble_wake.asyncio, "sleep", side_effect=asyncio.CancelledError) as delay:
+        client.attach_mock(delay, "sleep")
+        with pytest.raises(asyncio.CancelledError):
+            await ble_wake.async_ble_wake(hass, MAC, "link")
+    assert client.method_calls == [call.connect(), call.sleep(0.2), call.disconnect()]
+    client.services.get_service.assert_not_called()
 
 
 async def test_unknown_mode_never_connects(hass, bluetooth):
