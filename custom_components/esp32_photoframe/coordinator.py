@@ -664,9 +664,12 @@ class PhotoFrameCoordinator(DataUpdateCoordinator):
         wake = None
         # An empty address means the owner gave none, a missing one that the
         # frame couldn't read it
-        if isinstance(reported, dict) and reported.get("mac") != "":
-            if mac := valid_mac(reported.get("mac")) or (known or {}).get("mac"):
-                wake = {"mac": mac, "mode": reported.get("mode", "pulse")}
+        if (
+            isinstance(reported, dict)
+            and reported.get("mac") != ""
+            and (mac := valid_mac(reported.get("mac")) or (known or {}).get("mac"))
+        ):
+            wake = {"mac": mac, "mode": reported.get("mode", "pulse")}
         if wake != known:
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self.entry.data, "bt_wake": wake}
