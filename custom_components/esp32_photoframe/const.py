@@ -26,6 +26,7 @@ API_PROCESSING_SETTINGS = "/api/settings/processing"
 # Services
 SERVICE_ROTATE = "rotate"
 SERVICE_DISPLAY_IMAGE = "display_image"
+SERVICE_WAKE = "wake"
 
 # Image serving. Each frame fetches IMAGE_ENDPOINT_PATH/<its image token>; the
 # bare path (what older releases configured) serves nothing.

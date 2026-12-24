@@ -95,7 +95,6 @@ class PhotoFrameWakeButton(CoordinatorEntity, ButtonEntity):
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_bt_wake"
         self._attr_device_info = coordinator.device_info
-        self._wake_lock = asyncio.Lock()
 
     @property
     def _target(self) -> tuple[str, str] | None:
@@ -112,12 +111,9 @@ class PhotoFrameWakeButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Only an explicit button press opens a Bluetooth connection."""
-        if self._wake_lock.locked():
-            raise HomeAssistantError("Bluetooth wake is already in progress")
-        async with self._wake_lock:
-            if not (target := self._target):
-                raise HomeAssistantError("Configure Bluetooth wake on the frame first")
-            await async_ble_wake(self.hass, *target)
+        if not (target := self._target):
+            raise HomeAssistantError("Configure Bluetooth wake on the frame first")
+        await async_ble_wake(self.hass, *target)
 
 
 class PhotoFrameUseHaTimezoneButton(CoordinatorEntity, ButtonEntity):

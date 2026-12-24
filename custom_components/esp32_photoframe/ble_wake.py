@@ -17,6 +17,18 @@ _WAKE_SERVICE = "0000f000-0000-1000-8000-00805f9b34fb"
 _WAKE_CHAR = "0000f001-0000-1000-8000-00805f9b34fb"
 
 
+# Modules being signalled, by address
+_waking: set[str] = set()
+
+
+class WakeOutOfReachError(HomeAssistantError):
+    """Nothing was sent: no adapter or proxy can connect to the module."""
+
+
+class WakeBusyError(HomeAssistantError):
+    """Nothing was sent: another wake of the module is under way."""
+
+
 def valid_mac(mac: object) -> str | None:
     """The address in upper case, or None if it can't be a radio's."""
     if not isinstance(mac, str) or not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", mac):
@@ -60,8 +72,18 @@ async def async_ble_wake(hass: HomeAssistant, address: str, mode: str = "pulse")
     """Use HA's local adapter or an active proxy without initiating a scan."""
     if mode not in WAKE_MODES:
         raise HomeAssistantError("Unsupported Bluetooth wake mode")
+    if address in _waking:
+        raise WakeBusyError("Bluetooth wake is already in progress")
+    _waking.add(address)
+    try:
+        await _wake(hass, address, mode)
+    finally:
+        _waking.discard(address)
+
+
+async def _wake(hass: HomeAssistant, address: str, mode: str) -> None:
     if "bluetooth" not in hass.config.components:
-        raise HomeAssistantError("Set up the Home Assistant Bluetooth integration first")
+        raise WakeOutOfReachError("Set up the Home Assistant Bluetooth integration first")
 
     # Load HA's proxy-aware Bleak client only after Bluetooth has started.
     from bleak import BleakClient
@@ -70,7 +92,7 @@ async def async_ble_wake(hass: HomeAssistant, address: str, mode: str = "pulse")
 
     device = async_ble_device_from_address(hass, address, connectable=True)
     if device is None:
-        raise HomeAssistantError(
+        raise WakeOutOfReachError(
             f"Bluetooth wake module {address} is out of range of a connectable adapter or proxy"
         )
 

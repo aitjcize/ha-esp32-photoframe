@@ -6,11 +6,13 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
+import voluptuous as vol
 from bleak.exc import BleakError
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.esp32_photoframe import ble_wake
+from custom_components.esp32_photoframe import ble_wake, services
+from custom_components.esp32_photoframe.const import DOMAIN
 
 BUTTON = "button.frame_wake_via_bluetooth"
 MAC = "AA:BB:CC:DD:EE:01"
@@ -315,3 +317,73 @@ async def test_unacknowledged_release_drains_before_disconnect(hass, bluetooth, 
         call.sleep(0.1),
         call.disconnect(),
     ]
+
+
+async def _wake_service(hass, mac=MAC, mode="link", answer=True):
+    return await hass.services.async_call(
+        DOMAIN, "wake", {"mac": mac, "mode": mode}, blocking=True, return_response=answer
+    )
+
+
+async def test_service_wakes_any_module(hass, setup_frame, bluetooth):
+    assert await _wake_service(hass, "aa:bb:cc:dd:ee:09") == {"status": "sent"}
+    bluetooth.async_ble_device_from_address.assert_called_once_with(
+        hass, "AA:BB:CC:DD:EE:09", connectable=True
+    )
+    assert bluetooth.client.method_calls == [call.connect(), call.disconnect()]
+    assert await _wake_service(hass, mode="pulse", answer=False) is None
+    assert bluetooth.client.method_calls[2:] == [ON, OFF, call.disconnect()]
+
+
+async def test_service_tells_unsent_wakes_from_failed_ones(hass, setup_frame, bluetooth):
+    bluetooth.async_ble_device_from_address.return_value = None
+    answer = await _wake_service(hass)
+    assert answer["status"] == "unreachable" and "out of range" in answer["error"]
+    with pytest.raises(HomeAssistantError, match="out of range"):
+        await _wake_service(hass, answer=False)
+
+    bluetooth.async_ble_device_from_address.return_value = Mock()
+    bluetooth.client.connect.side_effect = BleakError("dropped")
+    answer = await _wake_service(hass)
+    assert answer["status"] == "failed" and "dropped" in answer["error"]
+
+
+async def test_service_without_bluetooth_is_unreachable(hass, setup_frame):
+    assert (await _wake_service(hass))["status"] == "unreachable"
+
+
+async def test_service_is_busy_while_the_button_wakes(hass, capable, bluetooth):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def connect(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        return bluetooth.client
+
+    bluetooth.connect.side_effect = connect
+    pressed = asyncio.create_task(_press(hass))
+    await asyncio.wait_for(started.wait(), 1)
+    try:
+        assert (await _wake_service(hass))["status"] == "busy"
+    finally:
+        finish.set()
+        await pressed
+    assert (await _wake_service(hass))["status"] == "sent"
+
+
+async def test_service_answers_in_time_and_disconnects(hass, setup_frame, bluetooth):
+    async def never():
+        await asyncio.Future()
+
+    bluetooth.client.connect.side_effect = never
+    with patch.object(services, "WAKE_TIMEOUT", 0.05):
+        answer = await _wake_service(hass)
+    assert answer == {"status": "failed", "error": "Bluetooth wake timed out"}
+    assert bluetooth.client.method_calls == [call.connect(), call.disconnect()]
+
+
+@pytest.mark.parametrize("data", [{"mac": "nope"}, {"mode": "press"}])
+async def test_service_refuses_a_bad_target(hass, setup_frame, bluetooth, data):
+    with pytest.raises(vol.Invalid):
+        await _wake_service(hass, **data)
+    bluetooth.link.assert_not_called()

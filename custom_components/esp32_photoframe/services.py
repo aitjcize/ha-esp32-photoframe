@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import aiohttp
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN, SERVICE_DISPLAY_IMAGE, SERVICE_ROTATE
+from . import ble_wake
+from .const import DOMAIN, SERVICE_DISPLAY_IMAGE, SERVICE_ROTATE, SERVICE_WAKE
 from .coordinator import PhotoFrameCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -19,6 +22,23 @@ SERVICE_DISPLAY_IMAGE_SCHEMA = vol.Schema(
         vol.Required("entity_id"): cv.entity_id,
     }
 )
+
+
+def _wake_address(value: object) -> str:
+    if (mac := ble_wake.valid_mac(value)) is None:
+        raise vol.Invalid("not a Bluetooth address")
+    return mac
+
+
+SERVICE_WAKE_SCHEMA = vol.Schema(
+    {
+        vol.Required("mac"): _wake_address,
+        vol.Required("mode"): vol.In(ble_wake.WAKE_MODES),
+    }
+)
+
+# Below the photo frame server's own limit, so that it gets the answer
+WAKE_TIMEOUT = 25
 
 
 async def async_register_services(hass: HomeAssistant, coordinator: PhotoFrameCoordinator) -> None:
@@ -64,6 +84,37 @@ async def async_register_services(hass: HomeAssistant, coordinator: PhotoFrameCo
                 _LOGGER.exception("Error getting image from %s", entity_id)
         else:
             _LOGGER.error("Entity %s is not a camera", entity_id)
+
+    async def handle_wake(call: ServiceCall) -> dict[str, str] | None:
+        """Wake any frame by its module's address.
+
+        The photo frame server asks for the response: "unreachable" and "busy"
+        mean that nothing was sent, after "failed" the frame may have woken.
+        """
+        try:
+            async with asyncio.timeout(WAKE_TIMEOUT):
+                await ble_wake.async_ble_wake(hass, call.data["mac"], call.data["mode"])
+        except (HomeAssistantError, TimeoutError) as err:
+            message = str(err) or "Bluetooth wake timed out"
+            if not call.return_response:
+                raise HomeAssistantError(message) from err
+            if isinstance(err, ble_wake.WakeOutOfReachError):
+                status = "unreachable"
+            elif isinstance(err, ble_wake.WakeBusyError):
+                status = "busy"
+            else:
+                status = "failed"
+            _LOGGER.warning("Could not wake a frame for the photo frame server: %s", message)
+            return {"status": status, "error": message}
+        return {"status": "sent"} if call.return_response else None
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_WAKE,
+        handle_wake,
+        schema=SERVICE_WAKE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
     hass.services.async_register(
         DOMAIN,

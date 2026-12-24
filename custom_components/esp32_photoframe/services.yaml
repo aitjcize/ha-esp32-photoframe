@@ -16,3 +16,25 @@ display_image:
           domain:
             - camera
             - image
+
+wake:
+  name: Wake via Bluetooth
+  description: Wake a sleeping frame through a Bluetooth adapter or proxy. The photo frame server uses this; in automations, press the frame's Wake via Bluetooth button instead.
+  fields:
+    mac:
+      name: Bluetooth address
+      description: Address of the frame's Bluetooth radio or wake module
+      required: true
+      example: "AA:BB:CC:DD:EE:01"
+      selector:
+        text:
+    mode:
+      name: Mode
+      description: How the radio wakes the frame
+      required: true
+      example: link
+      selector:
+        select:
+          options:
+            - link
+            - pulse

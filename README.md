@@ -139,6 +139,24 @@ data:
   entity_id: camera.front_door
 ```
 
+#### `esp32_photoframe.wake`
+
+Wake a frame through a Bluetooth adapter or proxy, by the address of its radio
+or wake module. The [photo frame server](https://github.com/aitjcize/esp32-photoframe-server)
+uses this to wake frames before it sends them a photo. In automations, press
+the frame's **Wake via Bluetooth** button instead.
+
+```yaml
+service: esp32_photoframe.wake
+data:
+  mac: "AA:BB:CC:DD:EE:01"
+  mode: link # or pulse
+```
+
+With a response requested, it returns `status`: `sent`, `busy`, `unreachable`
+(no adapter or proxy can connect, nothing was sent) or `failed` (the frame may
+have been woken), with the reason in `error`.
+
 ### Image Serving for URL Rotation
 
 With **Use HA images** on, the photoframe fetches its pictures from Home Assistant at a URL of its own:
