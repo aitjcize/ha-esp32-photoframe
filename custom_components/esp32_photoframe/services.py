@@ -7,7 +7,7 @@ import logging
 
 import aiohttp
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
@@ -41,11 +41,22 @@ SERVICE_WAKE_SCHEMA = vol.Schema(
 WAKE_TIMEOUT = 25
 
 
-async def async_register_services(hass: HomeAssistant, coordinator: PhotoFrameCoordinator) -> None:
+def _first_frame(hass: HomeAssistant) -> PhotoFrameCoordinator:
+    """The frame added first, of those loaded: the one the old services act on."""
+    loaded = hass.data.get(DOMAIN, {})
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.entry_id in loaded:
+            return loaded[entry.entry_id]
+    raise HomeAssistantError("No photo frame is loaded")
+
+
+@callback
+def async_register_services(hass: HomeAssistant) -> None:
     """Register services for the integration."""
 
     async def handle_rotate(call: ServiceCall) -> None:
         """Handle the rotate service call."""
+        coordinator = _first_frame(hass)
         try:
             async with coordinator.session.post(
                 f"{coordinator.host}/api/rotate",
@@ -61,6 +72,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: PhotoFrameCo
 
     async def handle_display_image(call: ServiceCall) -> None:
         """Handle the display_image service call."""
+        coordinator = _first_frame(hass)
         entity_id = call.data["entity_id"]
 
         # Get the camera/image entity

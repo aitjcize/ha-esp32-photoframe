@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.esp32_photoframe.const import (
@@ -283,22 +284,35 @@ async def test_display_image_frame_failure_is_logged(
     assert "Failed to display image" in caplog.text
 
 
-async def test_services_registered_once_for_two_frames(hass, aioclient_mock, frame, setup_frame):
-    """A second frame does not re-register the services (they act on the first)."""
-    other = FakeFrame(aioclient_mock, host="http://192.168.1.51")
-    other.system_info.update(device_id="112233445566", device_name="Other")
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={"host": other.host, "device_name": "Other", "device_id": "112233445566"},
-        entry_id="frame2",
-    )
-    entry.add_to_hass(hass)
-    with patch("custom_components.esp32_photoframe.async_setup_services", AsyncMock()) as register:
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+async def test_services_of_frames_loading_together(hass, aioclient_mock):
+    """After a restart all frames load at once; the services act on the first."""
+    frames = []
+    for n in (1, 2, 3):
+        frame = FakeFrame(aioclient_mock, host=f"http://192.168.1.{n}")
+        device_id = f"11223344556{n}"
+        frame.system_info.update(device_id=device_id, device_name=f"Frame {n}")
+        frames.append(frame)
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={"host": frame.host, "device_name": f"Frame {n}", "device_id": device_id},
+            entry_id=f"frame{n}",
+        ).add_to_hass(hass)
 
-    register.assert_not_called()
-    assert hass.states.get("sensor.other_battery_level").state == "87"
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    for service in ("rotate", "display_image", "wake"):
+        assert hass.services.has_service(DOMAIN, service)
+    await hass.services.async_call(DOMAIN, "rotate", {}, blocking=True)
+    rotated = [str(c[1]) for c in aioclient_mock.mock_calls if str(c[1]).endswith("/api/rotate")]
+    assert rotated == ["http://192.168.1.1/api/rotate"]
+
+
+async def test_services_without_a_loaded_frame(hass):
+    assert await async_setup_component(hass, DOMAIN, {})
+    assert hass.services.has_service(DOMAIN, "wake")
+    with pytest.raises(HomeAssistantError, match="No photo frame is loaded"):
+        await hass.services.async_call(DOMAIN, "rotate", {}, blocking=True)
 
 
 async def test_current_image_errors_keep_the_cached_picture(hass, frame, setup_frame):

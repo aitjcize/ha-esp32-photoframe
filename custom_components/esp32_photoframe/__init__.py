@@ -8,16 +8,21 @@ import os
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .coordinator import PhotoFrameCoordinator, cached_image_path
 from .image_endpoint import async_ensure_image_token, async_track_image_url
+from .services import async_register_services
 from .timezones import async_setup_timezone_rules
 from .view import async_setup_image_view
 
 _LOGGER = logging.getLogger(__name__)
 
 DATA_VIEWS_REGISTERED = f"{DOMAIN}_views_registered"
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -30,6 +35,12 @@ PLATFORMS: list[Platform] = [
     Platform.TIME,
     Platform.UPDATE,
 ]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the services: once, and also while every frame is asleep."""
+    async_register_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -64,10 +75,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     async_track_image_url(hass, entry, coordinator)
-
-    # Register services (only once)
-    if len(hass.data[DOMAIN]) == 1:
-        await async_setup_services(hass, coordinator)
 
     return True
 
@@ -104,10 +111,3 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         pass
     except OSError as err:
         _LOGGER.warning("Could not delete %s: %s", path, err)
-
-
-async def async_setup_services(hass: HomeAssistant, coordinator: PhotoFrameCoordinator) -> None:
-    """Set up services for the integration."""
-    from .services import async_register_services
-
-    await async_register_services(hass, coordinator)
