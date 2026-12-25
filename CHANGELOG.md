@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.16.0
+
+### Added
+
+- **Wake button.** Wakes a sleeping frame over Bluetooth, through Home
+  Assistant's own adapters or its Bluetooth proxies. For the Bloomin8
+  Canvas 13.3" Gen 2, and for frames with a Bluetooth wake module wired
+  to them. Needs frame firmware v2.27.0.
+- **`esp32_photoframe.wake` service**, which the photo frame server
+  v1.27.0 uses to wake frames through Home Assistant.
+- **Firmware channel.** Choose Stable or Dev for a frame, with a button to
+  check for an update. Needs frame firmware v2.27.0.
+
+### Fixed
+
+- **`rotate` and `display_image` could be missing after a restart** with
+  more than one frame set up.
+
 ## v2.15.0
 
 ### Changed
